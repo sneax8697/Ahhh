@@ -1,0 +1,2358 @@
+name: Build Dialer APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Keystore fissa (opzionale, per aggiornare senza disinstallare)
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then mkdir -p ~/.android && echo "$KS" | base64 -d > ~/.android/debug.keystore; fi
+
+      - name: Genera progetto Android
+        run: |
+          mkdir -p app/src/main/java/com/example/dialer app/src/main/res/mipmap-anydpi-v26 app/src/main/res/drawable app/src/main/res/values app/src/main/res/values-night
+
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Dialer"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2048m
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.example.dialer'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.example.dialer"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 2
+                  versionName "2.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.telephony" android:required="false"/>
+              <uses-permission android:name="android.permission.CALL_PHONE"/>
+              <uses-permission android:name="android.permission.READ_PHONE_STATE"/>
+              <uses-permission android:name="android.permission.READ_CONTACTS"/>
+              <uses-permission android:name="android.permission.WRITE_CONTACTS"/>
+              <uses-permission android:name="android.permission.GET_ACCOUNTS"/>
+              <uses-permission android:name="android.permission.SEND_SMS"/>
+              <uses-permission android:name="android.permission.READ_SMS"/>
+              <uses-permission android:name="android.permission.RECEIVE_SMS"/>
+              <uses-permission android:name="android.permission.RECEIVE_MMS"/>
+              <uses-permission android:name="android.permission.RECEIVE_WAP_PUSH"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.READ_CALL_LOG"/>
+              <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.VIBRATE"/>
+
+              <application
+                  android:label="Telefono e SMS"
+                  android:icon="@mipmap/ic_launcher"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:theme="@style/AppTheme">
+
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:launchMode="singleTask" android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.DIAL"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.DIAL"/>
+                          <action android:name="android.intent.action.VIEW"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.BROWSABLE"/>
+                          <data android:scheme="tel"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SENDTO"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.BROWSABLE"/>
+                          <data android:scheme="sms"/>
+                          <data android:scheme="smsto"/>
+                          <data android:scheme="mms"/>
+                          <data android:scheme="mmsto"/>
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.CALL_BUTTON"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                      </intent-filter>
+                  </activity>
+
+                  <receiver android:name=".SmsReceiver" android:exported="true"
+                      android:permission="android.permission.BROADCAST_SMS">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.SMS_DELIVER"/>
+                      </intent-filter>
+                  </receiver>
+
+                  <receiver android:name=".MmsReceiver" android:exported="true"
+                      android:permission="android.permission.BROADCAST_WAP_PUSH">
+                      <intent-filter>
+                          <action android:name="android.provider.Telephony.WAP_PUSH_DELIVER"/>
+                          <data android:mimeType="application/vnd.wap.mms-message"/>
+                      </intent-filter>
+                  </receiver>
+
+                  <service android:name=".HeadlessSmsSendService" android:exported="true"
+                      android:permission="android.permission.SEND_RESPOND_VIA_MESSAGE">
+                      <intent-filter>
+                          <action android:name="android.intent.action.RESPOND_VIA_MESSAGE"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <data android:scheme="sms"/>
+                          <data android:scheme="smsto"/>
+                          <data android:scheme="mms"/>
+                          <data android:scheme="mmsto"/>
+                      </intent-filter>
+                  </service>
+                  <activity android:name=".InCallActivity" android:exported="false"
+                      android:launchMode="singleTask" android:taskAffinity=""
+                      android:showWhenLocked="true" android:turnScreenOn="true"
+                      android:screenOrientation="portrait"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:theme="@android:style/Theme.DeviceDefault.NoActionBar"/>
+
+                  <service android:name=".CallService" android:exported="true"
+                      android:permission="android.permission.BIND_INCALL_SERVICE">
+                      <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true"/>
+                      <intent-filter>
+                          <action android:name="android.telecom.InCallService"/>
+                      </intent-filter>
+                  </service>
+
+                  <receiver android:name=".CallActionReceiver" android:exported="false"/>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/res/values/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.DeviceDefault.Light.NoActionBar"/>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/values-night/themes.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar"/>
+          </resources>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+              <monochrome android:drawable="@drawable/ic_launcher_monochrome"/>
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_background"/>
+              <foreground android:drawable="@drawable/ic_launcher_foreground"/>
+              <monochrome android:drawable="@drawable/ic_launcher_monochrome"/>
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_background.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path android:pathData="M0,0h108v108h-108z">
+                  <aapt:attr name="android:fillColor">
+                      <gradient
+                          android:startX="0"
+                          android:startY="0"
+                          android:endX="108"
+                          android:endY="108"
+                          android:type="linear">
+                          <item android:offset="0" android:color="#FF1E6BFF"/>
+                          <item android:offset="0.55" android:color="#FF6A4DFF"/>
+                          <item android:offset="1" android:color="#FFB04DFF"/>
+                      </gradient>
+                  </aapt:attr>
+              </path>
+              <path
+                  android:fillColor="#22FFFFFF"
+                  android:pathData="M96,-6m-44,0a44,44 0 1,0 88,0a44,44 0 1,0 -88,0"/>
+              <path
+                  android:fillColor="#18FFFFFF"
+                  android:pathData="M8,110m-52,0a52,52 0 1,0 104,0a52,52 0 1,0 -104,0"/>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_foreground.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group
+                  android:translateX="24"
+                  android:translateY="29"
+                  android:scaleX="2.3"
+                  android:scaleY="2.3">
+                  <path
+                      android:fillColor="#FFFFFFFF"
+                      android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/>
+              </group>
+              <group
+                  android:translateX="53.2"
+                  android:translateY="14.2"
+                  android:scaleX="1.4"
+                  android:scaleY="1.4">
+                  <path
+                      android:fillColor="#FFFFD54A"
+                      android:pathData="M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z"/>
+                  <path
+                      android:fillColor="#FF6A4DFF"
+                      android:pathData="M7,9.2m-1.4,0a1.4,1.4 0 1,0 2.8,0a1.4,1.4 0 1,0 -2.8,0"/>
+                  <path
+                      android:fillColor="#FF6A4DFF"
+                      android:pathData="M12,9.2m-1.4,0a1.4,1.4 0 1,0 2.8,0a1.4,1.4 0 1,0 -2.8,0"/>
+                  <path
+                      android:fillColor="#FF6A4DFF"
+                      android:pathData="M17,9.2m-1.4,0a1.4,1.4 0 1,0 2.8,0a1.4,1.4 0 1,0 -2.8,0"/>
+              </group>
+          </vector>
+          EOF
+
+          cat > app/src/main/res/drawable/ic_launcher_monochrome.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <group
+                  android:translateX="24"
+                  android:translateY="29"
+                  android:scaleX="2.3"
+                  android:scaleY="2.3">
+                  <path
+                      android:fillColor="#FF000000"
+                      android:pathData="M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"/>
+              </group>
+              <group
+                  android:translateX="53.2"
+                  android:translateY="14.2"
+                  android:scaleX="1.4"
+                  android:scaleY="1.4">
+                  <path
+                      android:fillColor="#FF000000"
+                      android:pathData="M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z"/>
+              </group>
+          </vector>
+          EOF
+
+          mk() {
+          cat > app/src/main/res/drawable/$1.xml <<EOF2
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp"
+              android:height="24dp"
+              android:viewportWidth="24"
+              android:viewportHeight="24">
+              <path android:fillColor="#FFFFFFFF" android:pathData="$2"/>
+          </vector>
+          EOF2
+          }
+          mk ic_call "M6.62,10.79c1.44,2.83 3.76,5.14 6.59,6.59l2.2,-2.2c0.27,-0.27 0.67,-0.36 1.02,-0.24 1.12,0.37 2.33,0.57 3.57,0.57 0.55,0 1,0.45 1,1V20c0,0.55 -0.45,1 -1,1 -9.39,0 -17,-7.61 -17,-17 0,-0.55 0.45,-1 1,-1h3.5c0.55,0 1,0.45 1,1 0,1.25 0.2,2.45 0.57,3.57 0.11,0.35 0.03,0.74 -0.25,1.02l-2.2,2.2z"
+          mk ic_call_end "M12,9c-1.6,0 -3.15,0.25 -4.6,0.72v3.1c0,0.39 -0.23,0.74 -0.56,0.9 -0.98,0.49 -1.87,1.12 -2.66,1.85 -0.18,0.18 -0.43,0.28 -0.7,0.28 -0.28,0 -0.53,-0.11 -0.71,-0.29L0.29,13.08c-0.18,-0.17 -0.29,-0.42 -0.29,-0.7 0,-0.28 0.11,-0.53 0.29,-0.71C3.34,8.78 7.46,7 12,7s8.66,1.78 11.71,4.67c0.18,0.18 0.29,0.43 0.29,0.71 0,0.28 -0.11,0.53 -0.29,0.71l-2.48,2.48c-0.18,0.18 -0.43,0.29 -0.71,0.29 -0.27,0 -0.52,-0.11 -0.7,-0.28 -0.79,-0.74 -1.69,-1.36 -2.67,-1.85 -0.33,-0.16 -0.56,-0.5 -0.56,-0.9v-3.1C15.15,9.25 13.6,9 12,9z"
+          mk ic_backspace "M22,3H7c-0.69,0 -1.23,0.35 -1.59,0.88L0,12l5.41,8.11c0.36,0.53 0.9,0.89 1.59,0.89h15c1.1,0 2,-0.9 2,-2V5c0,-1.1 -0.9,-2 -2,-2zM19,15.59L17.59,17 14,13.41 10.41,17 9,15.59 12.59,12 9,8.41 10.41,7 14,10.59 17.59,7 19,8.41 15.41,12 19,15.59z"
+          mk ic_person_add "M15,12c2.21,0 4,-1.79 4,-4s-1.79,-4 -4,-4 -4,1.79 -4,4 1.79,4 4,4zM6,10V7H4v3H1v2h3v3h2v-3h3v-2H6zM15,14c-2.67,0 -8,1.34 -8,4v2h16v-2c0,-2.66 -5.33,-4 -8,-4z"
+          mk ic_people "M16,11c1.66,0 2.99,-1.34 2.99,-3S17.66,5 16,5c-1.66,0 -3,1.34 -3,3s1.34,3 3,3zM8,11c1.66,0 2.99,-1.34 2.99,-3S9.66,5 8,5C6.34,5 5,6.34 5,8s1.34,3 3,3zM8,13c-2.33,0 -7,1.17 -7,3.5V19h14v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5zM16,13c-0.29,0 -0.62,0.02 -0.97,0.05 1.16,0.84 1.97,1.97 1.97,3.45V19h6v-2.5c0,-2.33 -4.67,-3.5 -7,-3.5z"
+          mk ic_chat "M20,2H4c-1.1,0 -2,0.9 -2,2v18l4,-4h14c1.1,0 2,-0.9 2,-2V4c0,-1.1 -0.9,-2 -2,-2z"
+          mk ic_send "M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z"
+          mk ic_arrow_back "M20,11H7.83l5.59,-5.59L12,4l-8,8 8,8 1.41,-1.41L7.83,13H20v-2z"
+          mk ic_search "M15.5,14h-0.79l-0.28,-0.27C15.41,12.59 16,11.11 16,9.5 16,5.91 13.09,3 9.5,3S3,5.91 3,9.5 5.91,16 9.5,16c1.61,0 3.09,-0.59 4.23,-1.57l0.27,0.28v0.79l5,4.99L20.49,19l-4.99,-5zM9.5,14C7.01,14 5,11.99 5,9.5S7.01,5 9.5,5 14,7.01 14,9.5 11.99,14 9.5,14z"
+          mk ic_edit "M3,17.25V21h3.75L17.81,9.94l-3.75,-3.75L3,17.25zM20.71,7.04c0.39,-0.39 0.39,-1.02 0,-1.41l-2.34,-2.34c-0.39,-0.39 -1.02,-0.39 -1.41,0l-1.83,1.83 3.75,3.75 1.83,-1.83z"
+          mk ic_history "M13,3c-4.97,0 -9,4.03 -9,9H1l3.89,3.89 0.07,0.14L9,12H6c0,-3.87 3.13,-7 7,-7s7,3.13 7,7 -3.13,7 -7,7c-1.93,0 -3.68,-0.79 -4.94,-2.06l-1.42,1.42C8.27,19.99 10.51,21 13,21c4.97,0 9,-4.03 9,-9s-4.03,-9 -9,-9zM12,8v5l4.28,2.54 0.72,-1.21 -3.5,-2.08V8H12z"
+          mk ic_mic_off "M19,11h-1.7c0,0.74 -0.16,1.43 -0.43,2.05l1.23,1.23c0.56,-0.98 0.9,-2.09 0.9,-3.28zM14.98,11.17c0,-0.06 0.02,-0.11 0.02,-0.17V5c0,-1.66 -1.34,-3 -3,-3S9,3.34 9,5v0.18l5.98,5.99zM4.27,3L3,4.27l6.01,6.01V11c0,1.66 1.33,3 2.99,3 0.22,0 0.44,-0.03 0.65,-0.08l1.66,1.66c-0.71,0.33 -1.5,0.52 -2.31,0.52 -2.76,0 -5.3,-2.1 -5.3,-5.1H5c0,3.41 2.72,6.23 6,6.72V21h2v-3.28c0.91,-0.13 1.77,-0.45 2.54,-0.9L19.73,21 21,19.73 4.27,3z"
+          mk ic_volume_up "M3,9v6h4l5,5V4L7,9H3zM16.5,12c0,-1.77 -1.02,-3.29 -2.5,-4.03v8.05c1.48,-0.73 2.5,-2.25 2.5,-4.02zM14,3.23v2.06c2.89,0.86 5,3.54 5,6.71s-2.11,5.85 -5,6.71v2.06c4.01,-0.91 7,-4.49 7,-8.77s-2.99,-7.86 -7,-8.77z"
+          mk ic_pause "M6,19h4V5H6v14zM14,5v14h4V5h-4z"
+          mk ic_settings "M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58c0.18,-0.14 0.23,-0.41 0.12,-0.61l-1.92,-3.32c-0.12,-0.22 -0.37,-0.29 -0.59,-0.22l-2.39,0.96c-0.5,-0.38 -1.04,-0.7 -1.62,-0.94l-0.36,-2.54c-0.04,-0.24 -0.24,-0.41 -0.48,-0.41h-3.84c-0.24,0 -0.43,0.17 -0.47,0.41L9.25,5.35C8.66,5.59 8.12,5.92 7.63,6.29L5.24,5.33c-0.22,-0.08 -0.47,0 -0.59,0.22L2.74,8.87C2.62,9.08 2.66,9.34 2.86,9.48l2.03,1.58C4.84,11.36 4.8,11.69 4.8,12s0.02,0.64 0.07,0.94l-2.03,1.58c-0.18,0.14 -0.23,0.41 -0.12,0.61l1.92,3.32c0.12,0.22 0.37,0.29 0.59,0.22l2.39,-0.96c0.5,0.38 1.03,0.7 1.62,0.94l0.36,2.54c0.05,0.24 0.24,0.41 0.48,0.41h3.84c0.24,0 0.44,-0.17 0.47,-0.41l0.36,-2.54c0.59,-0.24 1.13,-0.56 1.62,-0.94l2.39,0.96c0.22,0.08 0.47,0 0.59,-0.22l1.92,-3.32c0.12,-0.22 0.07,-0.47 -0.12,-0.61L19.14,12.94zM12,15.6c-1.98,0 -3.6,-1.62 -3.6,-3.6s1.62,-3.6 3.6,-3.6s3.6,1.62 3.6,3.6S13.98,15.6 12,15.6z"
+          mk ic_delete "M6,19c0,1.1 0.9,2 2,2h8c1.1,0 2,-0.9 2,-2V7H6v12zM19,4h-3.5l-1,-1h-5l-1,1H5v2h14V4z"
+          mk ic_dialpad "M12,19c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM6,1c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM6,7c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM6,13c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM18,5c1.1,0 2,-0.9 2,-2s-0.9,-2 -2,-2 -2,0.9 -2,2 0.9,2 2,2zM12,13c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM18,13c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM18,7c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,7c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2zM12,1c-1.1,0 -2,0.9 -2,2s0.9,2 2,2 2,-0.9 2,-2 -0.9,-2 -2,-2z"
+
+          cat > app/src/main/java/com/example/dialer/MainActivity.java <<'EOF'
+          package com.example.dialer;
+
+          import android.Manifest;
+          import android.accounts.Account;
+          import android.accounts.AccountManager;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.app.role.RoleManager;
+          import android.content.ContentProviderOperation;
+          import android.content.ContentUris;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.database.ContentObserver;
+          import android.database.Cursor;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.RippleDrawable;
+          import android.content.res.ColorStateList;
+          import android.media.AudioManager;
+          import android.media.ToneGenerator;
+          import android.text.style.ForegroundColorSpan;
+          import android.view.HapticFeedbackConstants;
+          import android.view.MotionEvent;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.ContactsContract;
+          import android.provider.ContactsContract.CommonDataKinds.Phone;
+          import android.provider.ContactsContract.CommonDataKinds.StructuredName;
+          import android.provider.ContactsContract.Data;
+          import android.provider.ContactsContract.PhoneLookup;
+          import android.provider.ContactsContract.RawContacts;
+          import android.provider.SimPhonebookContract;
+          import android.provider.Telephony;
+          import android.provider.CallLog;
+          import android.telecom.PhoneAccount;
+          import android.telecom.PhoneAccountHandle;
+          import android.telecom.TelecomManager;
+          import android.telephony.SmsManager;
+          import android.telephony.SubscriptionInfo;
+          import android.telephony.SubscriptionManager;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.SpannableString;
+          import android.text.TextUtils;
+          import android.text.TextWatcher;
+          import android.text.style.RelativeSizeSpan;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.widget.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+          import java.util.function.IntConsumer;
+
+          public class MainActivity extends Activity {
+              static final int REQ_PERM = 1, REQ_ROLE = 2, REQ_ACCOUNT = 3, REQ_DIALER = 4;
+              static final int BLUE = 0xFF2F6BFF, VIOLET = 0xFF7B4DFF, GREEN = 0xFF22B573, RED = 0xFFEF4444;
+              int GREY, LIGHT, CHAT_BG, TINT, BG, FG, BORDER, CHIP, BUBBLE_IN, ACC;
+              boolean dark;
+              static final int T_DIAL = 0, T_RECENTS = 1, T_CONTACTS = 2, T_SMS = 3;
+              static final int[] AV = {0xFF5C6BC0, 0xFF26A69A, 0xFFEF6C00, 0xFFAB47BC, 0xFF42A5F5, 0xFFEC407A, 0xFF66BB6A, 0xFF8D6E63};
+              static final int D_SIM = 0, D_ACC = 1, D_LOCAL = 2;
+
+              static class Dest {
+                  int kind, subId; String label, accName, accType;
+                  Dest(int k, String l, String n, String t, int s) { kind = k; label = l; accName = n; accType = t; subId = s; }
+              }
+
+              static class Num { long dataId; String number = "", label = ""; }
+              static class Chat { String app, mime, sub; long dataId; int color; }
+              static class Card { String name = ""; List<Num> nums = new ArrayList<>(); List<Chat> chats = new ArrayList<>(); long nameDataId = -1, rawId = -1; }
+
+              FrameLayout content;
+              LinearLayout bar;
+              long contactId = -1;
+              boolean settingsOpen = false;
+              int defState = -1;
+              final List<Object[]> pending = new ArrayList<>();
+              final ImageView[] navIcon = new ImageView[4]; final TextView[] navLabel = new TextView[4];
+              ToneGenerator tone;
+              int lastOrder = 0;
+              boolean firstShow = true;
+              int tab = 0;
+              String dialNumber = "";
+              String convAddress = null;
+              long convThread = -1;
+              String pendingBody = null;
+              Runnable smsRefresh;
+              ContentObserver smsObserver;
+              final Set<String> extraGoogle = new LinkedHashSet<>();
+              final Map<String, String> nameCache = new HashMap<>();
+              Spinner destSpinner;
+              List<Dest> destList = new ArrayList<>();
+              final SimpleDateFormat fmt = new SimpleDateFormat("dd/MM HH:mm", Locale.ITALY);
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  applyTheme();
+                  super.onCreate(state);
+                  if (state != null) {
+                      tab = state.getInt("tab"); dialNumber = state.getString("dial", ""); convAddress = state.getString("conv");
+                      convThread = state.getLong("thr", -1); contactId = state.getLong("cid", -1); settingsOpen = state.getBoolean("set");
+                  }
+                  try { tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90); } catch (Exception e) { tone = null; }
+                  getWindow().setStatusBarColor(BG);
+                  getWindow().setNavigationBarColor(BG);
+                  getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR));
+                  LinearLayout root = vbox();
+                  root.setFitsSystemWindows(true);
+                  root.setBackgroundColor(BG);
+                  content = new FrameLayout(this);
+                  root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1));
+                  bar = hbox();
+                  GradientDrawable barBg = new GradientDrawable();
+                  barBg.setColor(BG);
+                  float rr = dp(24);
+                  barBg.setCornerRadii(new float[]{rr, rr, rr, rr, 0, 0, 0, 0});
+                  bar.setBackground(barBg);
+                  bar.setElevation(dp(12));
+                  bar.setPadding(dp(4), 0, dp(4), 0);
+                  String[] names = {"Tastierino", "Recenti", "Contatti", "SMS"};
+                  int[] icons = {R.drawable.ic_dialpad, R.drawable.ic_history, R.drawable.ic_people, R.drawable.ic_chat};
+                  for (int i = 0; i < 4; i++) {
+                      final int idx = i;
+                      LinearLayout item = vbox();
+                      item.setGravity(Gravity.CENTER_HORIZONTAL);
+                      item.setPadding(0, dp(10), 0, dp(10));
+                      ImageView ic = new ImageView(this);
+                      ic.setImageResource(icons[i]);
+                      ic.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                      ic.setPadding(dp(18), dp(5), dp(18), dp(5));
+                      ic.setColorFilter(GREY);
+                      TextView lb = text(names[i], 11.5f, GREY); lb.setGravity(Gravity.CENTER); lb.setPadding(0, dp(3), 0, 0);
+                      item.addView(ic, new LinearLayout.LayoutParams(dp(60), dp(32)));
+                      item.addView(lb, new LinearLayout.LayoutParams(-2, -2));
+                      item.setOnClickListener(v -> { settingsOpen = false; if (idx == T_SMS) convAddress = null; if (idx == T_CONTACTS) contactId = -1; showTab(idx); });
+                      press(item);
+                      bar.addView(item, new LinearLayout.LayoutParams(0, -2, 1));
+                      navIcon[i] = ic; navLabel[i] = lb;
+                  }
+                  root.addView(bar, new LinearLayout.LayoutParams(-1, -2));
+                  setContentView(root);
+                  askPermissions();
+                  registerSmsObserver();
+                  if (state == null) handleIntent(getIntent());
+                  showTab(tab);
+              }
+
+              @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); handleIntent(i); showTab(tab); }
+              @Override protected void onResume() { super.onResume(); if (defState != -1) refreshDefaults(); if (smsRefresh != null) smsRefresh.run(); }
+              @Override protected void onDestroy() { if (smsObserver != null) getContentResolver().unregisterContentObserver(smsObserver); if (tone != null) tone.release(); super.onDestroy(); }
+              @Override public void onBackPressed() {
+                  if (settingsOpen) { settingsOpen = false; showTab(T_DIAL); }
+                  else if (tab == T_CONTACTS && contactId >= 0) { contactId = -1; showTab(T_CONTACTS); }
+                  else if (tab == T_SMS && convAddress != null) { convAddress = null; showTab(T_SMS); }
+                  else super.onBackPressed();
+              }
+
+              @Override protected void onSaveInstanceState(Bundle o) {
+                  super.onSaveInstanceState(o);
+                  o.putInt("tab", tab); o.putString("dial", dialNumber); o.putString("conv", convAddress);
+                  o.putLong("thr", convThread); o.putLong("cid", contactId); o.putBoolean("set", settingsOpen);
+              }
+
+              // ---------- tema ----------
+              int themePref() { return getSharedPreferences("prefs", 0).getInt("theme", 0); }
+              boolean isDarkNow() {
+                  int p = themePref();
+                  if (p == 1) return false;
+                  if (p == 2) return true;
+                  return (getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+              }
+              void applyTheme() {
+                  dark = isDarkNow();
+                  setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+                  if (dark) {
+                      BG = 0xFF121418; FG = 0xFFF1F3F7; GREY = 0xFF9AA3B2; LIGHT = 0xFF23272F; CHAT_BG = 0xFF0D0F12; TINT = 0xFF1F2B4D;
+                      BORDER = 0xFF2C313B; CHIP = 0xFF23272F; BUBBLE_IN = 0xFF23272F; ACC = 0xFF8AB0FF;
+                  } else {
+                      BG = 0xFFFFFFFF; FG = 0xFF000000; GREY = 0xFF6B7280; LIGHT = 0xFFEEF1F8; CHAT_BG = 0xFFF3F5FA; TINT = 0xFFE3EBFF;
+                      BORDER = 0xFFE3E7EF; CHIP = 0xFFE6EAF4; BUBBLE_IN = 0xFFFFFFFF; ACC = BLUE;
+                  }
+              }
+              void setThemePref(int v) {
+                  if (v == themePref()) return;
+                  getSharedPreferences("prefs", 0).edit().putInt("theme", v).apply();
+                  recreate();
+              }
+
+              void refreshDefaults() {
+                  int st = (isDefaultDialer() ? 1 : 0) | (isDefaultSms() ? 2 : 0);
+                  if (st != defState) showTab(tab);
+              }
+              void refreshDefaultsLater() {
+                  Handler h = new Handler(Looper.getMainLooper());
+                  h.postDelayed(this::refreshDefaults, 500);
+                  h.postDelayed(this::refreshDefaults, 1500);
+              }
+
+              // ---------- helper UI ----------
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+              boolean has(String p) { return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
+              void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+              LinearLayout vbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+              LinearLayout hbox() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
+              TextView text(String s, float size, int color) { TextView t = new TextView(this); t.setText(s); t.setTextSize(size); t.setTextColor(color); return t; }
+              TextView empty(String s) { TextView t = text(s, 16, GREY); t.setGravity(Gravity.CENTER); t.setPadding(dp(24), dp(48), dp(24), dp(24)); return t; }
+              Button flat(String t) {
+                  Button b = new Button(this); b.setText(t); b.setAllCaps(false); b.setTextColor(ACC);
+                  b.setStateListAnimator(null); b.setMinWidth(0); b.setMinHeight(0); b.setMinimumWidth(0); b.setMinimumHeight(0);
+                  b.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), false, 12)); press(b); return b;
+              }
+              Button pill(String t, int bg) {
+                  Button b = new Button(this); b.setText(t); b.setAllCaps(false); b.setTextColor(Color.WHITE); b.setStateListAnimator(null);
+                  GradientDrawable g = new GradientDrawable(); g.setColor(bg); g.setCornerRadius(dp(22));
+                  b.setBackground(ripple(g, false, 22)); b.setPadding(dp(16), 0, dp(16), 0); press(b); return b;
+              }
+              Button circle(CharSequence s, int bg, int fg, float size) {
+                  Button b = new Button(this); b.setAllCaps(false); b.setText(s); b.setTextSize(size); b.setTextColor(fg); b.setPadding(0, 0, 0, 0);
+                  b.setStateListAnimator(null); b.setMinWidth(0); b.setMinHeight(0); b.setMinimumWidth(0); b.setMinimumHeight(0);
+                  GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(bg);
+                  b.setBackground(ripple(g, true, 0)); press(b); return b;
+              }
+              Drawable ripple(Drawable content, boolean oval, int cornerDp) {
+                  GradientDrawable mask = new GradientDrawable(); mask.setColor(Color.WHITE);
+                  if (oval) mask.setShape(GradientDrawable.OVAL); else mask.setCornerRadius(dp(cornerDp));
+                  return new RippleDrawable(ColorStateList.valueOf(0x332F6BFF), content, mask);
+              }
+              void press(View v) { press(v, null); }
+              void press(View v, Runnable onDown) {
+                  v.setOnTouchListener((x, ev) -> {
+                      int a = ev.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          if (onDown != null) onDown.run();
+                          x.animate().scaleX(0.92f).scaleY(0.92f).setStartDelay(0).setDuration(80).setInterpolator(new DecelerateInterpolator()).start();
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          x.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(220).setInterpolator(new OvershootInterpolator(3f)).start();
+                      }
+                      return false;
+                  });
+              }
+              EditText field(String hint, boolean multi) {
+                  EditText e = new EditText(this); e.setHint(hint); e.setTextSize(16); e.setTextColor(FG); e.setHintTextColor(GREY);
+                  if (multi) {
+                      e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                      e.setMaxLines(5);
+                  } else e.setSingleLine();
+                  GradientDrawable g = new GradientDrawable(); g.setColor(LIGHT); g.setCornerRadius(dp(24));
+                  e.setBackground(g); e.setPadding(dp(18), dp(12), dp(18), dp(12)); return e;
+              }
+              ListView list() {
+                  ListView lv = new ListView(this);
+                  lv.setDivider(null); lv.setDividerHeight(0);
+                  lv.setSelector(new ColorDrawable(Color.TRANSPARENT));
+                  lv.setVerticalScrollBarEnabled(false);
+                  lv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                  lv.setPadding(dp(8), 0, dp(8), dp(8)); lv.setClipToPadding(false);
+                  return lv;
+              }
+              ImageView ic(int res, int tint) {
+                  ImageView i = new ImageView(this);
+                  i.setImageResource(res); i.setColorFilter(tint); i.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  return i;
+              }
+              ImageView iconCircle(int res, int bg, int tint, int padDp) {
+                  ImageView i = ic(res, tint); i.setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp));
+                  GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(bg);
+                  i.setBackground(ripple(g, true, 0)); press(i); return i;
+              }
+              ImageView gradCircle(int res, int c1, int c2, int padDp) {
+                  ImageView i = ic(res, Color.WHITE); i.setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp));
+                  GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+                  g.setShape(GradientDrawable.OVAL);
+                  i.setBackground(ripple(g, true, 0)); press(i); return i;
+              }
+              EditText searchField(String hint) {
+                  EditText e = field(hint, false);
+                  Drawable d = getDrawable(R.drawable.ic_search).mutate(); d.setTint(GREY);
+                  e.setCompoundDrawablesWithIntrinsicBounds(d, null, null, null); e.setCompoundDrawablePadding(dp(10));
+                  return e;
+              }
+              View header(String title, int iconRes, View.OnClickListener onBtn) {
+                  LinearLayout h = hbox(); h.setPadding(dp(22), dp(16), dp(16), dp(8));
+                  TextView t = text(title, 32, FG); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                  h.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                  ImageView b = gradCircle(iconRes, BLUE, VIOLET, 11); b.setOnClickListener(onBtn);
+                  h.addView(b, new LinearLayout.LayoutParams(dp(46), dp(46)));
+                  t.setAlpha(0f); t.setTranslationX(-dp(16));
+                  t.animate().alpha(1f).translationX(0f).setDuration(380).setInterpolator(new DecelerateInterpolator()).start();
+                  b.setScaleX(0f); b.setScaleY(0f);
+                  b.animate().scaleX(1f).scaleY(1f).setStartDelay(120).setDuration(420).setInterpolator(new OvershootInterpolator(3f)).start();
+                  return h;
+              }
+              LinearLayout.LayoutParams mp() { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2); p.setMargins(0, dp(6), 0, dp(6)); return p; }
+              void styleAvatar(TextView av, String name) {
+                  String s = name == null ? "" : name.trim();
+                  String ini = "#";
+                  if (!s.isEmpty()) { int cp = s.codePointAt(0); if (Character.isLetter(cp)) ini = new String(Character.toChars(cp)).toUpperCase(Locale.ROOT); }
+                  av.setText(ini);
+                  GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(AV[Math.abs(s.hashCode() % AV.length)]);
+                  av.setBackground(g);
+              }
+              static class Enter { int last = -1; final Set<Integer> run = new HashSet<>(); }
+              void animateIn(Enter e, View v, int i, float dx, float dy, long delay) {
+                  if (!e.run.contains(i)) { v.animate().cancel(); v.setAlpha(1f); v.setTranslationX(0f); v.setTranslationY(0f); v.setScaleX(1f); v.setScaleY(1f); }
+                  if (i > e.last) {
+                      e.last = i; e.run.add(i);
+                      v.setAlpha(0f); v.setTranslationX(dx); v.setTranslationY(dy); v.setScaleX(0.94f); v.setScaleY(0.94f);
+                      v.animate().alpha(1f).translationX(0f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(delay).setDuration(340)
+                              .setInterpolator(new DecelerateInterpolator()).withEndAction(() -> e.run.remove(i)).start();
+                  }
+              }
+              void playKey(String k) {
+                  if (tone == null || k.isEmpty()) return;
+                  char c = k.charAt(0);
+                  int t = c == '*' ? ToneGenerator.TONE_DTMF_S : c == '#' ? ToneGenerator.TONE_DTMF_P : ToneGenerator.TONE_DTMF_0 + (c - '0');
+                  try { tone.startTone(t, 120); } catch (Exception e) { }
+              }
+              String timeLabel(long ms) {
+                  Calendar now = Calendar.getInstance(), d = Calendar.getInstance(); d.setTimeInMillis(ms);
+                  boolean today = now.get(Calendar.YEAR) == d.get(Calendar.YEAR) && now.get(Calendar.DAY_OF_YEAR) == d.get(Calendar.DAY_OF_YEAR);
+                  return new SimpleDateFormat(today ? "HH:mm" : "dd/MM", Locale.ITALY).format(new Date(ms));
+              }
+
+              // ---------- permessi ----------
+              void askPermissions() {
+                  List<String> p = new ArrayList<>(Arrays.asList(Manifest.permission.CALL_PHONE, Manifest.permission.READ_CONTACTS,
+                          Manifest.permission.WRITE_CONTACTS, Manifest.permission.GET_ACCOUNTS, Manifest.permission.READ_PHONE_STATE,
+                          Manifest.permission.SEND_SMS, Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_CALL_LOG));
+                  if (Build.VERSION.SDK_INT >= 33) p.add(Manifest.permission.POST_NOTIFICATIONS);
+                  List<String> miss = new ArrayList<>();
+                  for (String s : p) if (!has(s)) miss.add(s);
+                  if (!miss.isEmpty()) requestPermissions(miss.toArray(new String[0]), REQ_PERM);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] p, int[] r) { nameCache.clear(); registerSmsObserver(); showTab(tab); }
+
+              void registerSmsObserver() {
+                  if (smsObserver != null || !has(Manifest.permission.READ_SMS)) return;
+                  smsObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                      @Override public void onChange(boolean self) { if (smsRefresh != null) smsRefresh.run(); }
+                  };
+                  try { getContentResolver().registerContentObserver(Uri.parse("content://sms"), true, smsObserver); }
+                  catch (Exception e) { smsObserver = null; }
+              }
+
+              void handleIntent(Intent i) {
+                  if (i == null) return;
+                  String a = i.getAction(); Uri d = i.getData();
+                  if (d != null && "tel".equals(d.getScheme())) { dialNumber = d.getSchemeSpecificPart(); tab = T_DIAL; settingsOpen = false; }
+                  else if (Intent.ACTION_DIAL.equals(a) || Intent.ACTION_CALL_BUTTON.equals(a)) tab = T_DIAL;
+                  else if (Intent.ACTION_SENDTO.equals(a) && d != null) {
+                      String n = d.getSchemeSpecificPart(); int q = n.indexOf('?'); if (q >= 0) n = n.substring(0, q);
+                      convAddress = n.split(",")[0].trim(); convThread = -1; pendingBody = i.getStringExtra("sms_body"); tab = T_SMS;
+                  }
+              }
+
+              void showTab(int i) {
+                  tab = i; smsRefresh = null;
+                  for (int k = 0; k < 4; k++) {
+                      boolean sel = k == i;
+                      navLabel[k].setTextColor(sel ? ACC : GREY);
+                      navLabel[k].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+                      navIcon[k].setColorFilter(sel ? ACC : GREY);
+                      GradientDrawable g = new GradientDrawable(); g.setCornerRadius(dp(16)); g.setColor(sel ? TINT : Color.TRANSPARENT);
+                      navIcon[k].setBackground(g);
+                  }
+                  int sub = ((i == T_SMS && convAddress != null) || (i == T_DIAL && settingsOpen) || (i == T_CONTACTS && contactId >= 0)) ? 1 : 0;
+                  int order = i * 2 + sub;
+                  content.removeAllViews();
+                  View v = i == T_DIAL ? (settingsOpen ? buildSettings() : buildDial()) : i == T_RECENTS ? buildRecents()
+                          : i == T_CONTACTS ? (contactId >= 0 ? buildContactCard() : buildContacts())
+                          : (convAddress != null ? buildConversation() : buildThreads());
+                  bar.setVisibility((i == T_CONTACTS && contactId >= 0) ? View.GONE : View.VISIBLE);
+                  content.addView(v, new FrameLayout.LayoutParams(-1, -1));
+                  if (!firstShow && order != lastOrder) {
+                      float dir = order > lastOrder ? 1f : -1f;
+                      v.setAlpha(0f); v.setTranslationX(dir * dp(32)); v.setScaleX(0.97f); v.setScaleY(0.97f);
+                      v.animate().alpha(1f).translationX(0f).scaleX(1f).scaleY(1f).setDuration(280).setInterpolator(new DecelerateInterpolator()).start();
+                      if ((order >> 1) != (lastOrder >> 1)) {
+                          navIcon[i].setScaleX(0.6f); navIcon[i].setScaleY(0.6f);
+                          navIcon[i].animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(new OvershootInterpolator(3.5f)).start();
+                      }
+                  }
+                  firstShow = false; lastOrder = order;
+                  defState = (isDefaultDialer() ? 1 : 0) | (isDefaultSms() ? 2 : 0);
+              }
+
+              // ---------- IMPOSTAZIONI ----------
+              View buildSettings() {
+                  LinearLayout l = vbox();
+                  LinearLayout h = hbox(); h.setPadding(dp(8), dp(16), dp(16), dp(8));
+                  ImageView back = iconCircle(R.drawable.ic_arrow_back, Color.TRANSPARENT, FG, 11);
+                  back.setOnClickListener(v -> { settingsOpen = false; showTab(T_DIAL); });
+                  TextView t = text("Impostazioni", 28, FG); t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                  h.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(0, -2, 1); tl.setMargins(dp(8), 0, 0, 0);
+                  h.addView(t, tl);
+                  l.addView(h);
+                  TextView sec = text("Tema", 14, ACC); sec.setTypeface(Typeface.DEFAULT_BOLD); sec.setPadding(dp(24), dp(16), dp(24), dp(6));
+                  l.addView(sec);
+                  String[] names = {"Segui il tema del sistema", "Chiaro", "Scuro"};
+                  int cur = themePref();
+                  for (int i = 0; i < 3; i++) {
+                      final int val = i;
+                      LinearLayout row = hbox(); row.setPadding(dp(24), dp(14), dp(24), dp(14));
+                      row.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), false, 0));
+                      TextView n = text(names[i], 17, FG);
+                      TextView ck = text(cur == val ? "✓" : "", 20, ACC); ck.setTypeface(Typeface.DEFAULT_BOLD);
+                      row.addView(n, new LinearLayout.LayoutParams(0, -2, 1));
+                      row.addView(ck, new LinearLayout.LayoutParams(-2, -2));
+                      row.setOnClickListener(v -> setThemePref(val));
+                      l.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                  }
+                  return l;
+              }
+
+              String nameFor(String number) {
+                  if (number == null || number.isEmpty() || !has(Manifest.permission.READ_CONTACTS)) return null;
+                  if (nameCache.containsKey(number)) return nameCache.get(number);
+                  String name = null;
+                  try (Cursor c = getContentResolver().query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)),
+                          new String[]{PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) name = c.getString(0);
+                  } catch (Exception e) { }
+                  nameCache.put(number, name);
+                  return name;
+              }
+              String label(String number) { String n = nameFor(number); return n != null ? n : number; }
+
+              List<SubscriptionInfo> activeSubs() {
+                  List<SubscriptionInfo> out = new ArrayList<>();
+                  if (!has(Manifest.permission.READ_PHONE_STATE)) return out;
+                  try {
+                      List<SubscriptionInfo> l = getSystemService(SubscriptionManager.class).getActiveSubscriptionInfoList();
+                      if (l != null) out.addAll(l);
+                  } catch (Exception e) { }
+                  out.sort((x, y) -> x.getSimSlotIndex() - y.getSimSlotIndex());
+                  return out;
+              }
+
+              void chooseSim(String title, IntConsumer cb) {
+                  List<SubscriptionInfo> subs = activeSubs();
+                  if (subs.size() <= 1) { cb.accept(subs.isEmpty() ? -1 : subs.get(0).getSubscriptionId()); return; }
+                  String[] labels = new String[subs.size()];
+                  for (int i = 0; i < subs.size(); i++) labels[i] = "SIM " + (subs.get(i).getSimSlotIndex() + 1) + " – " + subs.get(i).getDisplayName();
+                  new AlertDialog.Builder(this).setTitle(title).setItems(labels, (d, w) -> cb.accept(subs.get(w).getSubscriptionId())).show();
+              }
+
+              // ---------- APP TELEFONO PREDEFINITA ----------
+              boolean isDefaultDialer() {
+                  try {
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          RoleManager rm = getSystemService(RoleManager.class);
+                          if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER) && rm.isRoleHeld(RoleManager.ROLE_DIALER)) return true;
+                      }
+                  } catch (Exception e) { }
+                  try { return getPackageName().equals(getSystemService(TelecomManager.class).getDefaultDialerPackage()); }
+                  catch (Exception e) { return false; }
+              }
+
+              void requestDefaultDialer() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      RoleManager rm = getSystemService(RoleManager.class);
+                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                          try { startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER), REQ_DIALER); }
+                          catch (Exception e) { toast("Impossibile aprire la selezione: " + e.getMessage()); }
+                          return;
+                      }
+                  }
+                  Intent i = new Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER);
+                  i.putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, getPackageName());
+                  try { startActivityForResult(i, REQ_DIALER); }
+                  catch (Exception e) { toast("Imposta l'app Telefono da Impostazioni > App predefinite"); }
+              }
+
+              void addDialerBanner(LinearLayout l) {
+                  if (isDefaultDialer()) return;
+                  TextView def = text("Rendi questa l'app Telefono predefinita per gestire le chiamate  ›", 14, ACC);
+                  GradientDrawable dg = new GradientDrawable(); dg.setColor(TINT); dg.setCornerRadius(dp(16));
+                  def.setBackground(ripple(dg, false, 16)); def.setPadding(dp(16), dp(12), dp(16), dp(12));
+                  def.setOnClickListener(v -> requestDefaultDialer()); press(def);
+                  LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, -2); dl.setMargins(dp(12), dp(6), dp(12), dp(8));
+                  l.addView(def, dl);
+                  def.setAlpha(0f); def.setTranslationY(-dp(16));
+                  def.animate().alpha(1f).translationY(0f).setStartDelay(150).setDuration(380).setInterpolator(new DecelerateInterpolator()).start();
+              }
+
+              // ---------- TASTIERINO ----------
+              View buildDial() {
+                  LinearLayout l = vbox();
+                  l.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+                  int hdp = (int) (getResources().getDisplayMetrics().heightPixels / getResources().getDisplayMetrics().density);
+                  int ks = Math.max(50, Math.min(68, (hdp - 330) / 5));
+                  l.setPadding(0, 0, 0, dp(hdp >= 740 ? 56 : 24));
+                  l.addView(header("Telefono", R.drawable.ic_settings, v -> { settingsOpen = true; showTab(T_DIAL); }));
+                  addDialerBanner(l);
+                  l.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+                  TextView disp = text(dialNumber, 40, FG);
+                  disp.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+                  disp.setGravity(Gravity.CENTER); disp.setPadding(dp(16), 0, dp(16), 0); disp.setSingleLine(); disp.setEllipsize(TextUtils.TruncateAt.START);
+                  TextView who = text("", 16, ACC); who.setGravity(Gravity.CENTER);
+                  l.addView(disp, new LinearLayout.LayoutParams(-1, -2));
+                  l.addView(who, new LinearLayout.LayoutParams(-1, dp(28)));
+                  ImageView add = iconCircle(R.drawable.ic_person_add, Color.TRANSPARENT, ACC, 22);
+                  ImageView call = gradCircle(R.drawable.ic_call, 0xFF34D399, 0xFF16A34A, 22);
+                  ImageView del = iconCircle(R.drawable.ic_backspace, Color.TRANSPARENT, GREY, 22);
+                  call.setElevation(dp(6));
+                  Runnable upd = () -> {
+                      disp.setText(dialNumber);
+                      String n = dialNumber.length() >= 3 ? nameFor(dialNumber) : null;
+                      who.setText(n == null ? "" : n);
+                      boolean has = !dialNumber.isEmpty();
+                      add.animate().alpha(has ? 1f : 0f).setDuration(180).start(); add.setEnabled(has);
+                      del.animate().alpha(has ? 1f : 0f).setDuration(180).start(); del.setEnabled(has);
+                  };
+                  Runnable bump = () -> {
+                      disp.setScaleX(1.08f); disp.setScaleY(1.08f);
+                      disp.animate().scaleX(1f).scaleY(1f).setDuration(180).setInterpolator(new OvershootInterpolator(3f)).start();
+                  };
+                  add.setAlpha(0f); del.setAlpha(0f);
+                  upd.run();
+                  List<View> rows = new ArrayList<>();
+                  String keys = "123456789*0#";
+                  String[] letters = {"", "ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ", "", "+", ""};
+                  for (int r = 0; r < 4; r++) {
+                      LinearLayout row = hbox(); row.setGravity(Gravity.CENTER);
+                      for (int c = 0; c < 3; c++) {
+                          int idx = r * 3 + c;
+                          String k = String.valueOf(keys.charAt(idx));
+                          SpannableString sp = new SpannableString(k + "\n" + letters[idx]);
+                          sp.setSpan(new RelativeSizeSpan(0.42f), k.length(), sp.length(), 0);
+                          Button b = circle(sp, LIGHT, FG, 26);
+                          b.setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL));
+                          b.setOnClickListener(v -> { dialNumber += k; upd.run(); bump.run(); });
+                          if (k.equals("0")) b.setOnLongClickListener(v -> { dialNumber += "+"; upd.run(); bump.run(); return true; });
+                          press(b, () -> { playKey(k); b.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP); });
+                          LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(ks), dp(ks));
+                          lp.setMargins(dp(10), dp(5), dp(10), dp(5));
+                          row.addView(b, lp);
+                      }
+                      l.addView(row); rows.add(row);
+                  }
+                  LinearLayout last = hbox(); last.setGravity(Gravity.CENTER);
+                  add.setOnClickListener(v -> showAddContact(dialNumber));
+                  call.setOnClickListener(v -> placeCall(dialNumber));
+                  del.setOnClickListener(v -> { if (!dialNumber.isEmpty()) dialNumber = dialNumber.substring(0, dialNumber.length() - 1); upd.run(); });
+                  del.setOnLongClickListener(v -> { dialNumber = ""; upd.run(); return true; });
+                  View[] lastBtns = {add, call, del};
+                  for (View b : lastBtns) {
+                      int sz = b == call ? ks + 8 : ks;
+                      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(sz), dp(sz));
+                      lp.setMargins(dp(10), dp(8), dp(10), 0);
+                      last.addView(b, lp);
+                  }
+                  l.addView(last); rows.add(last);
+                  for (int j = 0; j < rows.size(); j++) {
+                      View rv = rows.get(j);
+                      rv.setAlpha(0f); rv.setTranslationY(dp(36));
+                      rv.animate().alpha(1f).translationY(0f).setStartDelay(50L * j).setDuration(380).setInterpolator(new DecelerateInterpolator()).start();
+                  }
+                  return l;
+              }
+
+              // ---------- RECENTI ----------
+              View buildRecents() {
+                  LinearLayout l = vbox();
+                  l.addView(header("Recenti", R.drawable.ic_dialpad, v -> showTab(T_DIAL)));
+                  addDialerBanner(l);
+                  if (!has(Manifest.permission.READ_CALL_LOG)) { l.addView(empty("Concedi il permesso Registro chiamate")); return l; }
+                  TwoLineAdapter ad = new TwoLineAdapter();
+                  List<String> nums = new ArrayList<>();
+                  ListView lv = list(); lv.setAdapter(ad);
+                  l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  smsRefresh = () -> {
+                      List<String[]> rows = new ArrayList<>(); nums.clear();
+                      try (Cursor c = getContentResolver().query(CallLog.Calls.CONTENT_URI,
+                              new String[]{CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.CACHED_NAME},
+                              null, null, CallLog.Calls.DATE + " DESC")) {
+                          while (c != null && c.moveToNext() && rows.size() < 300) {
+                              String num = c.getString(0) == null ? "" : c.getString(0);
+                              int ty = c.getInt(1);
+                              String nm = num.isEmpty() ? null : nameFor(num);
+                              if (nm == null) nm = c.getString(3);
+                              String title = nm != null && !nm.isEmpty() ? nm : (num.isEmpty() ? "Numero privato" : num);
+                              String kind = ty == CallLog.Calls.OUTGOING_TYPE ? "↗ In uscita"
+                                      : ty == CallLog.Calls.INCOMING_TYPE ? "↙ In arrivo"
+                                      : ty == CallLog.Calls.REJECTED_TYPE ? "✕ Rifiutata" : "↙ Persa";
+                              boolean missed = ty == CallLog.Calls.MISSED_TYPE;
+                              String sub = kind + (num.isEmpty() || title.equals(num) ? "" : " · " + num);
+                              nums.add(num);
+                              rows.add(new String[]{title, sub, timeLabel(c.getLong(2)), "0", missed ? "1" : "0"});
+                          }
+                      } catch (Exception e) { }
+                      ad.set(rows);
+                  };
+                  smsRefresh.run();
+                  lv.setOnItemClickListener((p, v, i, id) -> {
+                      if (i >= nums.size() || nums.get(i).isEmpty()) return;
+                      {
+                          long cid = contactIdFor(nums.get(i));
+                          if (cid >= 0) { contactId = cid; showTab(T_CONTACTS); }
+                          else contactActions(new String[]{ad.items.get(i)[0], nums.get(i)});
+                      }
+                  });
+                  return l;
+              }
+
+              void placeCall(String num) {
+                  if (num == null || num.trim().isEmpty()) return;
+                  if (!has(Manifest.permission.CALL_PHONE)) { askPermissions(); return; }
+                  TelecomManager tm = getSystemService(TelecomManager.class);
+                  List<PhoneAccountHandle> list = new ArrayList<>();
+                  try { list.addAll(tm.getCallCapablePhoneAccounts()); } catch (Exception e) { }
+                  Uri uri = Uri.fromParts("tel", num, null);
+                  if (list.size() <= 1) { doCall(tm, uri, list.isEmpty() ? null : list.get(0)); return; }
+                  String[] labels = new String[list.size()];
+                  for (int i = 0; i < list.size(); i++) {
+                      PhoneAccount pa = tm.getPhoneAccount(list.get(i));
+                      labels[i] = pa != null && pa.getLabel() != null ? pa.getLabel().toString() : "SIM " + (i + 1);
+                  }
+                  new AlertDialog.Builder(this).setTitle("Chiama con").setItems(labels, (d, w) -> doCall(tm, uri, list.get(w))).show();
+              }
+
+              void doCall(TelecomManager tm, Uri uri, PhoneAccountHandle h) {
+                  Bundle b = new Bundle();
+                  if (h != null) b.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, h);
+                  try { tm.placeCall(uri, b); } catch (Exception e) { toast("Impossibile chiamare: " + e.getMessage()); }
+              }
+
+              // ---------- CONTATTI ----------
+              View buildContacts() {
+                  LinearLayout l = vbox();
+                  l.addView(header("Contatti", R.drawable.ic_person_add, v -> showAddContact("")));
+                  EditText search = searchField("Cerca contatti");
+                  LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, -2); sl.setMargins(dp(16), dp(6), dp(16), dp(8));
+                  l.addView(search, sl);
+                  if (!has(Manifest.permission.READ_CONTACTS)) { l.addView(empty("Concedi il permesso Contatti")); return l; }
+                  List<String[]> all = loadContacts();
+                  TwoLineAdapter ad = new TwoLineAdapter(); ad.set(all);
+                  ListView lv = list(); lv.setAdapter(ad);
+                  l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void afterTextChanged(Editable s) {
+                          String q = s.toString().toLowerCase(Locale.ROOT).trim();
+                          List<String[]> f = new ArrayList<>();
+                          for (String[] x : all) if (x[0].toLowerCase(Locale.ROOT).contains(q) || x[1].replace(" ", "").contains(q)) f.add(x);
+                          ad.set(f);
+                      }
+                  });
+                  lv.setOnItemClickListener((p, v, pos, id) -> { contactId = Long.parseLong(ad.items.get(pos)[5]); showTab(T_CONTACTS); });
+                  lv.setOnItemLongClickListener((p, v, pos, id) -> {
+                      final long cid = Long.parseLong(ad.items.get(pos)[5]); final String nm = ad.items.get(pos)[0];
+                      new AlertDialog.Builder(this).setTitle(nm).setItems(new String[]{"Modifica", "Elimina"}, (d, w) -> {
+                          if (w == 0) showEditContact(cid); else confirmDelete(cid, nm);
+                      }).show();
+                      return true;
+                  });
+                  return l;
+              }
+
+              List<String[]> loadContacts() {
+                  LinkedHashMap<Long, String[]> map = new LinkedHashMap<>();
+                  try (Cursor c = getContentResolver().query(Phone.CONTENT_URI, new String[]{Phone.DISPLAY_NAME, Phone.NUMBER, Phone.CONTACT_ID},
+                          null, null, Phone.DISPLAY_NAME + " COLLATE NOCASE ASC")) {
+                      while (c != null && c.moveToNext()) {
+                          String n = c.getString(0), num = c.getString(1); long id = c.getLong(2);
+                          if (num == null) continue;
+                          if (n == null) n = num;
+                          if (!map.containsKey(id)) map.put(id, new String[]{n, num, "", "0", "0", String.valueOf(id)});
+                      }
+                  } catch (Exception e) { }
+                  return new ArrayList<>(map.values());
+              }
+
+              long contactIdFor(String number) {
+                  if (number == null || number.isEmpty() || !has(Manifest.permission.READ_CONTACTS)) return -1;
+                  try (Cursor c = getContentResolver().query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number)),
+                          new String[]{"_id"}, null, null, null)) {
+                      if (c != null && c.moveToFirst()) return c.getLong(0);
+                  } catch (Exception e) { }
+                  return -1;
+              }
+
+              Chat chatFor(String mime, long did, String sub) {
+                  if (mime == null) return null;
+                  String m = mime.toLowerCase(Locale.ROOT);
+                  if (!m.startsWith("vnd.android.cursor.item/vnd.")) return null;
+                  if (m.contains("call") || m.contains("video") || m.contains("voip")) return null;
+                  String app; int col;
+                  if (m.contains("whatsapp") && m.endsWith("profile")) { app = "WhatsApp"; col = 0xFF25D366; }
+                  else if (m.contains("telegram") && m.endsWith("profile")) { app = "Telegram"; col = 0xFF229ED9; }
+                  else if (m.contains("thoughtcrime") || m.contains("signal")) { app = "Signal"; col = 0xFF3A76F0; }
+                  else if (m.contains("viber")) { app = "Viber"; col = 0xFF7360F2; }
+                  else if (m.contains("threema")) { app = "Threema"; col = 0xFF2E7D32; }
+                  else if (m.contains("facebook") && (m.contains("messenger") || m.contains("orca"))) { app = "Messenger"; col = 0xFF0A7CFF; }
+                  else return null;
+                  Chat ch = new Chat(); ch.app = app; ch.mime = mime; ch.dataId = did; ch.color = col; ch.sub = sub == null ? "" : sub;
+                  return ch;
+              }
+
+              Card loadCard(long id) {
+                  Card cd = new Card();
+                  long phoneRaw = -1, anyRaw = -1;
+                  List<long[]> names = new ArrayList<>();
+                  Set<String> seenChat = new HashSet<>(), seenNum = new HashSet<>();
+                  try (Cursor c = getContentResolver().query(Data.CONTENT_URI,
+                          new String[]{Data._ID, Data.RAW_CONTACT_ID, Data.MIMETYPE, Data.DATA1, Data.DATA2, Data.DATA3, Data.DISPLAY_NAME},
+                          Data.CONTACT_ID + "=?", new String[]{String.valueOf(id)}, null)) {
+                      while (c != null && c.moveToNext()) {
+                          long did = c.getLong(0), rid = c.getLong(1); String mime = c.getString(2);
+                          if (anyRaw < 0) anyRaw = rid;
+                          if (cd.name.isEmpty() && c.getString(6) != null) cd.name = c.getString(6);
+                          if (Phone.CONTENT_ITEM_TYPE.equals(mime)) {
+                              String number = c.getString(3) == null ? "" : c.getString(3);
+                              if (number.isEmpty() || !seenNum.add(number.replaceAll("[^0-9+]", ""))) continue;
+                              Num n = new Num(); n.dataId = did; n.number = number;
+                              int type = 0; try { type = c.getInt(4); } catch (Exception e) { }
+                              n.label = String.valueOf(Phone.getTypeLabel(getResources(), type, c.getString(5)));
+                              cd.nums.add(n);
+                              if (phoneRaw < 0) phoneRaw = rid;
+                          } else if (StructuredName.CONTENT_ITEM_TYPE.equals(mime)) {
+                              names.add(new long[]{did, rid});
+                          } else {
+                              Chat ch = chatFor(mime, did, c.getString(5));
+                              if (ch != null && seenChat.add(ch.app + "|" + ch.sub)) cd.chats.add(ch);
+                          }
+                      }
+                  } catch (Exception e) { }
+                  cd.rawId = phoneRaw >= 0 ? phoneRaw : (!names.isEmpty() ? names.get(0)[1] : anyRaw);
+                  for (long[] nm : names) if (nm[1] == cd.rawId) { cd.nameDataId = nm[0]; break; }
+                  if (cd.nameDataId < 0 && !names.isEmpty()) cd.nameDataId = names.get(0)[0];
+                  return cd;
+              }
+
+              void pickNumber(Card cd, String title, java.util.function.Consumer<String> cb) {
+                  if (cd.nums.isEmpty()) { toast("Nessun numero di telefono"); return; }
+                  if (cd.nums.size() == 1) { cb.accept(cd.nums.get(0).number); return; }
+                  String[] labels = new String[cd.nums.size()];
+                  for (int i = 0; i < labels.length; i++) labels[i] = cd.nums.get(i).number + "  (" + cd.nums.get(i).label + ")";
+                  new AlertDialog.Builder(this).setTitle(title).setItems(labels, (d, w) -> cb.accept(cd.nums.get(w).number)).show();
+              }
+
+              void openChat(Chat ch) {
+                  Intent i = new Intent(Intent.ACTION_VIEW);
+                  i.setDataAndType(ContentUris.withAppendedId(Data.CONTENT_URI, ch.dataId), ch.mime);
+                  i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                  try { startActivity(i); } catch (Exception e) { toast("Impossibile aprire " + ch.app); }
+              }
+
+              View actionBtn(String label, int color, int iconRes, String letter, Runnable r) {
+                  LinearLayout c = vbox(); c.setGravity(Gravity.CENTER_HORIZONTAL);
+                  GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(color);
+                  View btn;
+                  if (iconRes != 0) {
+                      ImageView i = ic(iconRes, Color.WHITE); i.setPadding(dp(16), dp(16), dp(16), dp(16));
+                      i.setBackground(ripple(g, true, 0)); btn = i;
+                  } else {
+                      TextView t = text(letter, 24, Color.WHITE); t.setGravity(Gravity.CENTER); t.setTypeface(null, Typeface.BOLD);
+                      t.setBackground(ripple(g, true, 0)); btn = t;
+                  }
+                  press(btn); btn.setOnClickListener(v -> r.run());
+                  c.addView(btn, new LinearLayout.LayoutParams(dp(56), dp(56)));
+                  TextView lb = text(label, 12, GREY); lb.setGravity(Gravity.CENTER); lb.setSingleLine(); lb.setPadding(0, dp(6), 0, 0);
+                  c.addView(lb, new LinearLayout.LayoutParams(-2, -2));
+                  c.setLayoutParams(new LinearLayout.LayoutParams(dp(78), -2));
+                  return c;
+              }
+
+              // ---------- SCHEDA CONTATTO (a tutto schermo) ----------
+              View buildContactCard() {
+                  final long id = contactId;
+                  final Card cd = loadCard(id);
+                  if (cd.nums.isEmpty() && cd.name.isEmpty()) { contactId = -1; return buildContacts(); }
+                  final String shown = cd.name.isEmpty() ? cd.nums.get(0).number : cd.name;
+                  LinearLayout l = vbox();
+                  LinearLayout top = hbox(); top.setPadding(dp(4), dp(8), dp(8), dp(4));
+                  ImageView back = iconCircle(R.drawable.ic_arrow_back, Color.TRANSPARENT, FG, 11);
+                  back.setOnClickListener(v -> { contactId = -1; showTab(T_CONTACTS); });
+                  ImageView edit = iconCircle(R.drawable.ic_edit, Color.TRANSPARENT, FG, 11);
+                  edit.setOnClickListener(v -> showEditContact(id));
+                  ImageView del = iconCircle(R.drawable.ic_delete, Color.TRANSPARENT, RED, 11);
+                  del.setOnClickListener(v -> confirmDelete(id, shown));
+                  top.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  top.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+                  top.addView(edit, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  top.addView(del, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  l.addView(top);
+
+                  ScrollView sv = new ScrollView(this); sv.setVerticalScrollBarEnabled(false);
+                  LinearLayout body = vbox(); body.setGravity(Gravity.CENTER_HORIZONTAL); body.setPadding(dp(20), dp(8), dp(20), dp(24));
+                  TextView av = text("", 46, Color.WHITE); av.setGravity(Gravity.CENTER); av.setTypeface(null, Typeface.BOLD);
+                  styleAvatar(av, shown);
+                  body.addView(av, new LinearLayout.LayoutParams(dp(112), dp(112)));
+                  av.setScaleX(0f); av.setScaleY(0f);
+                  av.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(new OvershootInterpolator(3f)).start();
+                  TextView nm = text(shown, 28, FG); nm.setGravity(Gravity.CENTER); nm.setPadding(0, dp(14), 0, dp(18));
+                  nm.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                  body.addView(nm, new LinearLayout.LayoutParams(-1, -2));
+
+                  List<View> acts = new ArrayList<>();
+                  if (!cd.nums.isEmpty()) {
+                      acts.add(actionBtn("Chiama", GREEN, R.drawable.ic_call, null, () -> pickNumber(cd, "Chiama", this::placeCall)));
+                      acts.add(actionBtn("SMS", BLUE, R.drawable.ic_chat, null, () -> pickNumber(cd, "Invia SMS a", num -> {
+                          convAddress = num; convThread = -1; contactId = -1; showTab(T_SMS);
+                      })));
+                  }
+                  for (Chat ch : cd.chats) acts.add(actionBtn(ch.app, ch.color, 0, ch.app.substring(0, 1), () -> openChat(ch)));
+                  for (int s = 0; s < acts.size(); s += 4) {
+                      LinearLayout row = hbox(); row.setGravity(Gravity.CENTER);
+                      for (int j = s; j < Math.min(s + 4, acts.size()); j++) row.addView(acts.get(j));
+                      LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2); rl.setMargins(0, 0, 0, dp(10));
+                      body.addView(row, rl);
+                  }
+
+                  if (!cd.nums.isEmpty()) {
+                      LinearLayout card = vbox();
+                      GradientDrawable cg = new GradientDrawable(); cg.setColor(LIGHT); cg.setCornerRadius(dp(20));
+                      card.setBackground(cg); card.setPadding(dp(4), dp(6), dp(4), dp(6));
+                      for (Num n : cd.nums) {
+                          LinearLayout row = hbox(); row.setPadding(dp(14), dp(8), dp(6), dp(8));
+                          LinearLayout tx = vbox();
+                          tx.addView(text(n.number, 17, FG)); tx.addView(text(n.label, 13, GREY));
+                          ImageView c1 = iconCircle(R.drawable.ic_call, Color.TRANSPARENT, ACC, 10);
+                          c1.setOnClickListener(v -> placeCall(n.number));
+                          ImageView c2 = iconCircle(R.drawable.ic_chat, Color.TRANSPARENT, ACC, 10);
+                          c2.setOnClickListener(v -> { convAddress = n.number; convThread = -1; contactId = -1; showTab(T_SMS); });
+                          row.addView(tx, new LinearLayout.LayoutParams(0, -2, 1));
+                          row.addView(c1, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                          row.addView(c2, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                          card.addView(row);
+                      }
+                      LinearLayout.LayoutParams cl = new LinearLayout.LayoutParams(-1, -2); cl.setMargins(0, dp(14), 0, 0);
+                      body.addView(card, cl);
+                  }
+                  sv.addView(body, new FrameLayout.LayoutParams(-1, -2));
+                  l.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  return l;
+              }
+
+              void showEditContact(long id) {
+                  final Card cd = loadCard(id);
+                  LinearLayout f = vbox(); f.setPadding(dp(24), dp(8), dp(24), 0);
+                  EditText name = field("Nome", false); name.setText(cd.name);
+                  f.addView(name, mp());
+                  final List<EditText> fields = new ArrayList<>();
+                  for (Num n : cd.nums) {
+                      EditText e = field("Numero", false); e.setInputType(InputType.TYPE_CLASS_PHONE); e.setText(n.number);
+                      fields.add(e); f.addView(e, mp());
+                  }
+                  EditText extra = field("Aggiungi un altro numero", false); extra.setInputType(InputType.TYPE_CLASS_PHONE);
+                  f.addView(extra, mp());
+                  TextView hint = text("Svuota un numero per eliminarlo.", 12, GREY); f.addView(hint);
+                  ScrollView sv = new ScrollView(this); sv.addView(f);
+                  new AlertDialog.Builder(this).setTitle("Modifica contatto").setView(sv)
+                      .setPositiveButton("Salva", (d, w) -> {
+                          ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+                          String nn = name.getText().toString().trim();
+                          if (!nn.isEmpty() && !nn.equals(cd.name)) {
+                              if (cd.nameDataId >= 0)
+                                  ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                                          .withSelection(Data._ID + "=?", new String[]{String.valueOf(cd.nameDataId)})
+                                          .withValue(StructuredName.DISPLAY_NAME, nn).build());
+                              else if (cd.rawId >= 0)
+                                  ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                                          .withValue(Data.RAW_CONTACT_ID, cd.rawId)
+                                          .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
+                                          .withValue(StructuredName.DISPLAY_NAME, nn).build());
+                          }
+                          for (int i = 0; i < fields.size(); i++) {
+                              String nv = fields.get(i).getText().toString().trim(); Num n = cd.nums.get(i);
+                              if (nv.equals(n.number)) continue;
+                              if (nv.isEmpty()) ops.add(ContentProviderOperation.newDelete(Data.CONTENT_URI)
+                                      .withSelection(Data._ID + "=?", new String[]{String.valueOf(n.dataId)}).build());
+                              else ops.add(ContentProviderOperation.newUpdate(Data.CONTENT_URI)
+                                      .withSelection(Data._ID + "=?", new String[]{String.valueOf(n.dataId)})
+                                      .withValue(Phone.NUMBER, nv).build());
+                          }
+                          String ex = extra.getText().toString().trim();
+                          if (!ex.isEmpty() && cd.rawId >= 0)
+                              ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                                      .withValue(Data.RAW_CONTACT_ID, cd.rawId)
+                                      .withValue(Data.MIMETYPE, Phone.CONTENT_ITEM_TYPE)
+                                      .withValue(Phone.NUMBER, ex)
+                                      .withValue(Phone.TYPE, Phone.TYPE_MOBILE).build());
+                          if (ops.isEmpty()) return;
+                          try {
+                              getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
+                              nameCache.clear(); toast("Contatto aggiornato"); showTab(tab);
+                          } catch (Exception e) { toast("Modifica non riuscita: " + e.getMessage()); }
+                      })
+                      .setNegativeButton("Annulla", null).show();
+              }
+
+              void confirmDelete(long id, String name) {
+                  new AlertDialog.Builder(this).setTitle("Eliminare il contatto?").setMessage(name + " verrà eliminato dal telefono.")
+                      .setPositiveButton("Elimina", (d, w) -> {
+                          try {
+                              int n = getContentResolver().delete(ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, id), null, null);
+                              nameCache.clear(); contactId = -1;
+                              toast(n > 0 ? "Contatto eliminato" : "Impossibile eliminare questo contatto");
+                              showTab(T_CONTACTS);
+                          } catch (Exception e) { toast("Eliminazione non riuscita: " + e.getMessage()); }
+                      })
+                      .setNegativeButton("Annulla", null).show();
+              }
+
+              void contactActions(String[] c) {
+                  new AlertDialog.Builder(this).setTitle(c[0])
+                      .setItems(new String[]{"Chiama " + c[1], "Invia SMS"}, (d, w) -> {
+                          if (w == 0) placeCall(c[1]);
+                          else { convAddress = c[1]; convThread = -1; showTab(T_SMS); }
+                      }).show();
+              }
+
+              void showAddContact(String prefill) {
+                  LinearLayout f = vbox(); f.setPadding(dp(24), dp(8), dp(24), 0);
+                  EditText name = field("Nome", false);
+                  EditText num = field("Numero", false); num.setInputType(InputType.TYPE_CLASS_PHONE); num.setText(prefill);
+                  TextView lbl = text("Salva in:", 14, GREY); lbl.setPadding(0, dp(12), 0, 0);
+                  destSpinner = new Spinner(this);
+                  refreshDestinations(null);
+                  Button other = flat("Scegli un altro account Google…");
+                  other.setOnClickListener(v -> {
+                      try {
+                          startActivityForResult(AccountManager.newChooseAccountIntent(null, null,
+                                  new String[]{"com.google"}, null, null, null, null), REQ_ACCOUNT);
+                      } catch (Exception e) { toast("Selettore account non disponibile"); }
+                  });
+                  f.addView(name, mp()); f.addView(num, mp()); f.addView(lbl); f.addView(destSpinner); f.addView(other);
+                  new AlertDialog.Builder(this).setTitle("Nuovo contatto").setView(f)
+                      .setPositiveButton("Salva", (d, w) -> {
+                          String n = name.getText().toString().trim(), p = num.getText().toString().trim();
+                          if (p.isEmpty()) { toast("Inserisci un numero"); return; }
+                          if (n.isEmpty()) n = p;
+                          Dest dst = destList.get(Math.max(destSpinner.getSelectedItemPosition(), 0));
+                          if (saveContact(dst, n, p)) {
+                              toast("Contatto salvato in: " + dst.label);
+                              nameCache.clear();
+                              if (tab == T_CONTACTS) showTab(T_CONTACTS);
+                          }
+                      })
+                      .setNegativeButton("Annulla", null).show();
+              }
+
+              void refreshDestinations(String select) {
+                  if (destSpinner == null) return;
+                  destList = buildDestinations();
+                  List<String> labels = new ArrayList<>(); int sel = 0;
+                  for (int i = 0; i < destList.size(); i++) {
+                      Dest d = destList.get(i); labels.add(d.label);
+                      if (select != null && select.equals(d.accName)) sel = i;
+                  }
+                  destSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+                  destSpinner.setSelection(sel);
+              }
+
+              List<Dest> buildDestinations() {
+                  List<Dest> d = new ArrayList<>();
+                  for (SubscriptionInfo s : activeSubs())
+                      d.add(new Dest(D_SIM, "SIM " + (s.getSimSlotIndex() + 1) + " – " + s.getDisplayName(), null, null, s.getSubscriptionId()));
+                  Set<String> google = new LinkedHashSet<>();
+                  try { for (Account a : AccountManager.get(this).getAccountsByType("com.google")) google.add(a.name); } catch (Exception e) { }
+                  if (has(Manifest.permission.READ_CONTACTS)) {
+                      for (Uri u : new Uri[]{ContactsContract.Settings.CONTENT_URI, ContactsContract.Groups.CONTENT_URI, RawContacts.CONTENT_URI}) {
+                          try (Cursor c = getContentResolver().query(u, new String[]{"account_name"}, "account_type=?", new String[]{"com.google"}, null)) {
+                              while (c != null && c.moveToNext()) if (c.getString(0) != null) google.add(c.getString(0));
+                          } catch (Exception e) { }
+                      }
+                  }
+                  google.addAll(extraGoogle);
+                  for (String g : google) d.add(new Dest(D_ACC, "Google – " + g, g, "com.google", -1));
+                  d.add(new Dest(D_LOCAL, "Telefono (memoria del dispositivo)", null, null, -1));
+                  return d;
+              }
+
+              boolean saveContact(Dest d, String name, String number) {
+                  if (d.kind == D_SIM) {
+                      if (saveToSim(d.subId, name, number)) return true;
+                      toast("Salvataggio su SIM non riuscito (SIM piena, nome troppo lungo o non supportato dal telefono)");
+                      return false;
+                  }
+                  try {
+                      ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+                      ops.add(ContentProviderOperation.newInsert(RawContacts.CONTENT_URI)
+                              .withValue(RawContacts.ACCOUNT_TYPE, d.accType)
+                              .withValue(RawContacts.ACCOUNT_NAME, d.accName).build());
+                      ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                              .withValueBackReference(Data.RAW_CONTACT_ID, 0)
+                              .withValue(Data.MIMETYPE, StructuredName.CONTENT_ITEM_TYPE)
+                              .withValue(StructuredName.DISPLAY_NAME, name).build());
+                      ops.add(ContentProviderOperation.newInsert(Data.CONTENT_URI)
+                              .withValueBackReference(Data.RAW_CONTACT_ID, 0)
+                              .withValue(Data.MIMETYPE, Phone.CONTENT_ITEM_TYPE)
+                              .withValue(Phone.NUMBER, number)
+                              .withValue(Phone.TYPE, Phone.TYPE_MOBILE).build());
+                      getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
+                      return true;
+                  } catch (Exception e) { toast("Errore: " + e.getMessage()); return false; }
+              }
+
+              boolean saveToSim(int subId, String name, String number) {
+                  if (Build.VERSION.SDK_INT >= 31) {
+                      try {
+                          ContentValues v = new ContentValues();
+                          v.put(SimPhonebookContract.SimRecords.NAME, name);
+                          v.put(SimPhonebookContract.SimRecords.PHONE_NUMBER, number);
+                          Uri r = getContentResolver().insert(SimPhonebookContract.SimRecords.getContentUri(subId,
+                                  SimPhonebookContract.ElementaryFiles.EF_ADN), v);
+                          if (r != null) return true;
+                      } catch (Exception e) { }
+                  }
+                  try {
+                      ContentValues v = new ContentValues();
+                      v.put("tag", name); v.put("number", number);
+                      return getContentResolver().insert(Uri.parse("content://icc/adn/subId/" + subId), v) != null;
+                  } catch (Exception e) { return false; }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  super.onActivityResult(req, res, data);
+                  if (req == REQ_ACCOUNT && res == RESULT_OK && data != null) {
+                      String n = data.getStringExtra(AccountManager.KEY_ACCOUNT_NAME);
+                      if (n != null) { extraGoogle.add(n); refreshDestinations(n); }
+                  } else if (req == REQ_ROLE || req == REQ_DIALER) { showTab(tab); refreshDefaultsLater(); }
+              }
+
+              // ---------- SMS ----------
+              boolean isDefaultSms() {
+                  try {
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          RoleManager rm = getSystemService(RoleManager.class);
+                          if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS) && rm.isRoleHeld(RoleManager.ROLE_SMS)) return true;
+                      }
+                  } catch (Exception e) { }
+                  return getPackageName().equals(Telephony.Sms.getDefaultSmsPackage(this));
+              }
+
+              void requestDefaultSms() {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      RoleManager rm = getSystemService(RoleManager.class);
+                      if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_SMS)) {
+                          startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_SMS), REQ_ROLE); return;
+                      }
+                  }
+                  Intent i = new Intent(Telephony.Sms.Intents.ACTION_CHANGE_DEFAULT);
+                  i.putExtra(Telephony.Sms.Intents.EXTRA_PACKAGE_NAME, getPackageName());
+                  startActivityForResult(i, REQ_ROLE);
+              }
+
+              View buildThreads() {
+                  LinearLayout l = vbox();
+                  l.addView(header("Messaggi", R.drawable.ic_edit, v -> newMessageDialog()));
+                  if (!isDefaultSms()) {
+                      TextView def = text("Rendi questa l'app SMS predefinita per ricevere e inviare messaggi  ›", 14, ACC);
+                      GradientDrawable dg = new GradientDrawable(); dg.setColor(TINT); dg.setCornerRadius(dp(16));
+                      def.setBackground(ripple(dg, false, 16)); def.setPadding(dp(16), dp(12), dp(16), dp(12));
+                      def.setOnClickListener(v -> requestDefaultSms()); press(def);
+                      LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(-1, -2); dl.setMargins(dp(16), dp(6), dp(16), dp(8));
+                      l.addView(def, dl);
+                  }
+                  if (!has(Manifest.permission.READ_SMS)) { l.addView(empty("Concedi il permesso SMS")); return l; }
+                  TwoLineAdapter ad = new TwoLineAdapter();
+                  List<String> addrs = new ArrayList<>(); List<Long> tids = new ArrayList<>();
+                  ListView lv = list(); lv.setAdapter(ad);
+                  l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  smsRefresh = () -> {
+                      List<String[]> rows = new ArrayList<>(); addrs.clear(); tids.clear();
+                      Map<Long, Integer> pos = new HashMap<>();
+                      try (Cursor c = getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                              new String[]{Telephony.Sms.THREAD_ID, Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.READ, Telephony.Sms.TYPE},
+                              null, null, Telephony.Sms.DATE + " DESC")) {
+                          while (c != null && c.moveToNext()) {
+                              long t = c.getLong(0);
+                              boolean unread = c.getInt(4) == 0 && c.getInt(5) == Telephony.Sms.MESSAGE_TYPE_INBOX;
+                              Integer at = pos.get(t);
+                              if (at == null) {
+                                  String a = c.getString(1); if (a == null) a = "?";
+                                  String body = c.getString(2) == null ? "" : c.getString(2).replace('\n', ' ');
+                                  pos.put(t, rows.size()); addrs.add(a); tids.add(t);
+                                  rows.add(new String[]{label(a), body, timeLabel(c.getLong(3)), unread ? "1" : "0"});
+                              } else if (unread && !"1".equals(rows.get(at)[3])) rows.get(at)[3] = "1";
+                          }
+                      } catch (Exception e) { }
+                      ad.set(rows);
+                  };
+                  smsRefresh.run();
+                  lv.setOnItemClickListener((p, v, i, id) -> { convAddress = addrs.get(i); convThread = tids.get(i); showTab(T_SMS); });
+                  return l;
+              }
+
+              void newMessageDialog() {
+                  EditText num = field("Numero", false); num.setInputType(InputType.TYPE_CLASS_PHONE);
+                  FrameLayout w = new FrameLayout(this); w.setPadding(dp(24), dp(8), dp(24), 0); w.addView(num);
+                  new AlertDialog.Builder(this).setTitle("Nuovo messaggio").setView(w)
+                      .setPositiveButton("OK", (d, x) -> {
+                          String n = num.getText().toString().trim();
+                          if (!n.isEmpty()) { convAddress = n; convThread = -1; showTab(T_SMS); }
+                      }).setNegativeButton("Annulla", null).show();
+              }
+
+              View buildConversation() {
+                  LinearLayout l = vbox(); l.setBackgroundColor(CHAT_BG);
+                  LinearLayout top = hbox(); top.setBackgroundColor(BG); top.setElevation(dp(4)); top.setPadding(dp(4), dp(8), dp(10), dp(8));
+                  ImageView back = iconCircle(R.drawable.ic_arrow_back, Color.TRANSPARENT, FG, 11);
+                  back.setOnClickListener(v -> { convAddress = null; showTab(T_SMS); });
+                  String nm = nameFor(convAddress);
+                  TextView av = text("", 17, Color.WHITE); av.setGravity(Gravity.CENTER); av.setTypeface(null, Typeface.BOLD);
+                  styleAvatar(av, nm != null ? nm : convAddress);
+                  LinearLayout names = vbox();
+                  TextView title = text(nm != null ? nm : convAddress, 17, FG);
+                  title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); title.setSingleLine(); title.setEllipsize(TextUtils.TruncateAt.END);
+                  names.addView(title);
+                  if (nm != null) { TextView sub = text(convAddress, 12, GREY); sub.setSingleLine(); names.addView(sub); }
+                  ImageView call = iconCircle(R.drawable.ic_call, TINT, ACC, 11);
+                  call.setOnClickListener(v -> placeCall(convAddress));
+                  top.addView(back, new LinearLayout.LayoutParams(dp(44), dp(44)));
+                  LinearLayout.LayoutParams al = new LinearLayout.LayoutParams(dp(42), dp(42)); al.setMargins(dp(2), 0, dp(12), 0);
+                  top.addView(av, al);
+                  top.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+                  top.addView(call, new LinearLayout.LayoutParams(dp(42), dp(42)));
+                  l.addView(top);
+                  av.setScaleX(0f); av.setScaleY(0f);
+                  av.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(new OvershootInterpolator(3f)).start();
+                  BubbleAdapter ad = new BubbleAdapter();
+                  ListView lv = list();
+                  lv.setStackFromBottom(true); lv.setTranscriptMode(ListView.TRANSCRIPT_MODE_ALWAYS_SCROLL);
+                  lv.setPadding(0, dp(8), 0, dp(8)); lv.setClipToPadding(false);
+                  lv.setAdapter(ad);
+                  l.addView(lv, new LinearLayout.LayoutParams(-1, 0, 1));
+                  LinearLayout bottom = hbox(); bottom.setBackgroundColor(CHAT_BG); bottom.setPadding(dp(10), dp(6), dp(10), dp(10));
+                  EditText input = field("Messaggio", true);
+                  GradientDrawable ib = new GradientDrawable(); ib.setColor(BUBBLE_IN); ib.setCornerRadius(dp(26)); ib.setStroke(dp(1), BORDER);
+                  input.setBackground(ib); input.setPadding(dp(18), dp(12), dp(18), dp(12));
+                  if (pendingBody != null) { input.setText(pendingBody); pendingBody = null; }
+                  ImageView send = gradCircle(R.drawable.ic_send, BLUE, VIOLET, 12);
+                  boolean emptyNow = input.getText().toString().trim().isEmpty();
+                  send.setAlpha(emptyNow ? 0.45f : 1f); send.setScaleX(emptyNow ? 0.88f : 1f); send.setScaleY(emptyNow ? 0.88f : 1f);
+                  LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(0, -2, 1); il.setMargins(0, 0, dp(8), 0);
+                  bottom.addView(input, il);
+                  bottom.addView(send, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                  l.addView(bottom);
+                  input.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void afterTextChanged(Editable s) {
+                          boolean has = !s.toString().trim().isEmpty();
+                          send.animate().alpha(has ? 1f : 0.45f).scaleX(has ? 1f : 0.88f).scaleY(has ? 1f : 0.88f).setDuration(160).start();
+                      }
+                  });
+                  smsRefresh = () -> ad.set(loadMessages());
+                  smsRefresh.run();
+                  send.setOnClickListener(v -> {
+                      String body = input.getText().toString().trim();
+                      if (body.isEmpty()) return;
+                      if (!has(Manifest.permission.SEND_SMS)) { askPermissions(); return; }
+                      input.setText("");
+                      send.animate().translationY(-dp(12)).setDuration(100).withEndAction(() ->
+                              send.animate().translationY(0f).setDuration(260).setInterpolator(new OvershootInterpolator(3f)).start()).start();
+                      sendNow(convAddress, body, preferredSub());
+                  });
+                  send.setOnLongClickListener(v -> {
+                      chooseSim("SIM predefinita per gli SMS", sub -> {
+                          getSharedPreferences("prefs", 0).edit().putInt("sim", sub).apply();
+                          toast("SIM per l'invio impostata");
+                      });
+                      return true;
+                  });
+                  return l;
+              }
+
+              Cursor querySms(String sel, String[] args) {
+                  return getContentResolver().query(Telephony.Sms.CONTENT_URI,
+                          new String[]{Telephony.Sms.BODY, Telephony.Sms.TYPE, Telephony.Sms.DATE, Telephony.Sms.READ, Telephony.Sms.THREAD_ID},
+                          sel, args, Telephony.Sms.DATE + " ASC");
+              }
+
+              int preferredSub() {
+                  List<SubscriptionInfo> subs = activeSubs();
+                  if (subs.size() <= 1) return subs.isEmpty() ? -1 : subs.get(0).getSubscriptionId();
+                  int saved = getSharedPreferences("prefs", 0).getInt("sim", -2);
+                  for (SubscriptionInfo s : subs) if (s.getSubscriptionId() == saved) return saved;
+                  int def = SubscriptionManager.getDefaultSmsSubscriptionId();
+                  for (SubscriptionInfo s : subs) if (s.getSubscriptionId() == def) return def;
+                  return subs.get(0).getSubscriptionId();
+              }
+
+              void sendNow(String to, String body, int subId) {
+                  final long now = System.currentTimeMillis();
+                  pending.add(new Object[]{body, Telephony.Sms.MESSAGE_TYPE_QUEUED, now, to});
+                  if (smsRefresh != null) smsRefresh.run();
+                  new Thread(() -> {
+                      boolean ok = sendSms(to, body, subId);
+                      runOnUiThread(() -> {
+                          for (Object[] p : pending) if ((Long) p[2] == now) p[1] = ok ? Telephony.Sms.MESSAGE_TYPE_SENT : Telephony.Sms.MESSAGE_TYPE_FAILED;
+                          if (smsRefresh != null) smsRefresh.run();
+                      });
+                  }).start();
+              }
+
+              void mergePending(List<Object[]> out) {
+                  Iterator<Object[]> it = pending.iterator();
+                  while (it.hasNext()) {
+                      Object[] p = it.next();
+                      if (convAddress == null || !convAddress.equals(p[3])) continue;
+                      boolean matched = false;
+                      for (Object[] m : out) {
+                          if ((Integer) m[1] != Telephony.Sms.MESSAGE_TYPE_INBOX && p[0].equals(m[0]) && (Long) m[2] >= (Long) p[2] - 5000) { matched = true; break; }
+                      }
+                      if (matched) it.remove(); else out.add(new Object[]{p[0], p[1], p[2]});
+                  }
+              }
+
+              List<Object[]> loadMessages() { List<Object[]> out = loadMessagesRaw(); mergePending(out); return out; }
+
+              List<Object[]> loadMessagesRaw() {
+                  List<Object[]> out = new ArrayList<>();
+                  if (!has(Manifest.permission.READ_SMS) || convAddress == null) return out;
+                  Cursor c = null;
+                  if (convThread >= 0) {
+                      try { c = querySms("thread_id=?", new String[]{String.valueOf(convThread)}); } catch (Exception e) { }
+                  } else {
+                      try { c = querySms("PHONE_NUMBERS_EQUAL(address, ?)", new String[]{convAddress}); }
+                      catch (Exception e) { try { c = querySms("address=?", new String[]{convAddress}); } catch (Exception e2) { } }
+                  }
+                  boolean unread = false;
+                  if (c != null) {
+                      try {
+                          while (c.moveToNext()) {
+                              if (convThread < 0) convThread = c.getLong(4);
+                              out.add(new Object[]{c.getString(0), c.getInt(1), c.getLong(2)});
+                              if (c.getInt(3) == 0) unread = true;
+                          }
+                      } finally { c.close(); }
+                  }
+                  if (unread && convThread >= 0 && isDefaultSms()) {
+                      ContentValues v = new ContentValues(); v.put(Telephony.Sms.READ, 1);
+                      try { getContentResolver().update(Telephony.Sms.CONTENT_URI, v, "thread_id=? AND read=0", new String[]{String.valueOf(convThread)}); }
+                      catch (Exception e) { }
+                  }
+                  return out;
+              }
+
+              boolean sendSms(String to, String body, int subId) {
+                  try {
+                      SmsManager sm;
+                      if (subId < 0) sm = SmsManager.getDefault();
+                      else if (Build.VERSION.SDK_INT >= 31) sm = getSystemService(SmsManager.class).createForSubscriptionId(subId);
+                      else sm = SmsManager.getSmsManagerForSubscriptionId(subId);
+                      sm.sendMultipartTextMessage(to, null, sm.divideMessage(body), null, null);
+                      if (isDefaultSms()) {
+                          ContentValues v = new ContentValues();
+                          v.put(Telephony.Sms.ADDRESS, to); v.put(Telephony.Sms.BODY, body);
+                          v.put(Telephony.Sms.DATE, System.currentTimeMillis());
+                          v.put(Telephony.Sms.READ, 1); v.put(Telephony.Sms.SEEN, 1);
+                          if (subId >= 0) v.put(Telephony.Sms.SUBSCRIPTION_ID, subId);
+                          getContentResolver().insert(Telephony.Sms.Sent.CONTENT_URI, v);
+                      }
+                      return true;
+                  } catch (Exception e) { final String m = e.getMessage(); runOnUiThread(() -> toast("Invio non riuscito: " + m)); return false; }
+              }
+
+              // ---------- adapter ----------
+              class TwoLineAdapter extends BaseAdapter {
+                  List<String[]> items = new ArrayList<>();
+                  final Enter en = new Enter();
+                  void set(List<String[]> l) { items = l; notifyDataSetChanged(); }
+                  public int getCount() { return items.size(); }
+                  public Object getItem(int i) { return items.get(i); }
+                  public long getItemId(int i) { return i; }
+                  public View getView(int i, View v, ViewGroup p) {
+                      if (v == null) {
+                          LinearLayout r = hbox(); r.setPadding(dp(12), dp(10), dp(12), dp(10));
+                          r.setBackground(ripple(new ColorDrawable(Color.TRANSPARENT), false, 18));
+                          TextView a0 = text("", 19, Color.WHITE); a0.setGravity(Gravity.CENTER); a0.setTypeface(null, Typeface.BOLD);
+                          LinearLayout m0 = vbox();
+                          TextView x1 = text("", 16.5f, FG); x1.setSingleLine(); x1.setEllipsize(TextUtils.TruncateAt.END);
+                          TextView x2 = text("", 14, GREY); x2.setSingleLine(); x2.setEllipsize(TextUtils.TruncateAt.END);
+                          m0.addView(x1); m0.addView(x2);
+                          LinearLayout right = vbox(); right.setGravity(Gravity.END);
+                          TextView x3 = text("", 12, GREY);
+                          View dot = new View(MainActivity.this);
+                          GradientDrawable dgd = new GradientDrawable(); dgd.setShape(GradientDrawable.OVAL); dgd.setColor(BLUE);
+                          dot.setBackground(dgd);
+                          right.addView(x3);
+                          LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(10), dp(10)); dl.gravity = Gravity.END; dl.setMargins(0, dp(6), dp(2), 0);
+                          right.addView(dot, dl);
+                          r.addView(a0, new LinearLayout.LayoutParams(dp(50), dp(50)));
+                          LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(0, -2, 1); ml.setMargins(dp(14), 0, dp(10), 0);
+                          r.addView(m0, ml);
+                          r.addView(right, new LinearLayout.LayoutParams(-2, -2));
+                          v = r;
+                      }
+                      LinearLayout row = (LinearLayout) v;
+                      String[] x = items.get(i);
+                      boolean unread = x.length > 3 && "1".equals(x[3]);
+                      boolean missed = x.length > 4 && "1".equals(x[4]);
+                      TextView av = (TextView) row.getChildAt(0);
+                      LinearLayout mid = (LinearLayout) row.getChildAt(1);
+                      TextView t1 = (TextView) mid.getChildAt(0), t2 = (TextView) mid.getChildAt(1);
+                      LinearLayout right = (LinearLayout) row.getChildAt(2);
+                      TextView tm = (TextView) right.getChildAt(0);
+                      View dot = right.getChildAt(1);
+                      styleAvatar(av, x[0]);
+                      t1.setText(x[0]); t1.setTypeface(null, unread ? Typeface.BOLD : Typeface.NORMAL);
+                      t1.setTextColor(missed ? RED : FG);
+                      t2.setText(x[1]); t2.setTextColor(unread ? FG : GREY);
+                      tm.setText(x.length > 2 ? x[2] : ""); tm.setTextColor(unread ? BLUE : GREY);
+                      dot.setVisibility(unread ? View.VISIBLE : View.INVISIBLE);
+                      animateIn(en, row, i, 0f, dp(18), Math.min(i, 8) * 35L);
+                      return row;
+                  }
+              }
+
+              class BubbleAdapter extends BaseAdapter {
+                  List<Object[]> items = new ArrayList<>();
+                  final Enter en = new Enter();
+                  boolean first = true;
+                  final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm", Locale.ITALY);
+                  void set(List<Object[]> l) {
+                      if (first) { first = false; en.last = l.size() - 7; }
+                      items = l; notifyDataSetChanged();
+                  }
+                  int dayOf(long ms) {
+                      Calendar c = Calendar.getInstance(); c.setTimeInMillis(ms);
+                      return c.get(Calendar.YEAR) * 400 + c.get(Calendar.DAY_OF_YEAR);
+                  }
+                  String dayLabel(long ms) {
+                      int diff = dayOf(System.currentTimeMillis()) - dayOf(ms);
+                      if (diff == 0) return "Oggi";
+                      if (diff == 1) return "Ieri";
+                      String s = new SimpleDateFormat("EEEE d MMMM", Locale.ITALY).format(new Date(ms));
+                      return s.isEmpty() ? s : s.substring(0, 1).toUpperCase(Locale.ITALY) + s.substring(1);
+                  }
+                  public int getCount() { return items.size(); }
+                  public Object getItem(int i) { return items.get(i); }
+                  public long getItemId(int i) { return i; }
+                  public View getView(int i, View v, ViewGroup p) {
+                      if (v == null) {
+                          LinearLayout col = vbox();
+                          TextView day = text("", 12, GREY); day.setGravity(Gravity.CENTER); day.setPadding(dp(14), dp(5), dp(14), dp(5));
+                          GradientDrawable chip = new GradientDrawable(); chip.setColor(CHIP); chip.setCornerRadius(dp(12));
+                          day.setBackground(chip);
+                          LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(-2, -2); dlp.gravity = Gravity.CENTER_HORIZONTAL; dlp.setMargins(0, dp(10), 0, dp(6));
+                          col.addView(day, dlp);
+                          LinearLayout r = hbox(); r.setPadding(dp(10), dp(2), dp(10), dp(2));
+                          TextView t0 = text("", 16, Color.BLACK); t0.setPadding(dp(14), dp(9), dp(14), dp(7));
+                          t0.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.78f));
+                          r.addView(t0);
+                          col.addView(r, new LinearLayout.LayoutParams(-1, -2));
+                          v = col;
+                      }
+                      LinearLayout col = (LinearLayout) v;
+                      TextView day = (TextView) col.getChildAt(0);
+                      LinearLayout row = (LinearLayout) col.getChildAt(1);
+                      TextView t = (TextView) row.getChildAt(0);
+                      Object[] m = items.get(i);
+                      long when = (Long) m[2];
+                      boolean showDay = i == 0 || dayOf((Long) items.get(i - 1)[2]) != dayOf(when);
+                      day.setVisibility(showDay ? View.VISIBLE : View.GONE);
+                      if (showDay) day.setText(dayLabel(when));
+                      int type = (Integer) m[1];
+                      boolean incoming = type == Telephony.Sms.MESSAGE_TYPE_INBOX;
+                      row.setGravity(incoming ? Gravity.START : Gravity.END);
+                      float rad = dp(20), sm = dp(5);
+                      GradientDrawable g = incoming ? new GradientDrawable() : new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{BLUE, VIOLET});
+                      g.setCornerRadii(incoming ? new float[]{rad, rad, rad, rad, rad, rad, sm, sm} : new float[]{rad, rad, rad, rad, sm, sm, rad, rad});
+                      if (incoming) { g.setColor(BUBBLE_IN); g.setStroke(dp(1), BORDER); }
+                      t.setBackground(g); t.setTextColor(incoming ? FG : Color.WHITE);
+                      String s = m[0] == null ? "" : (String) m[0];
+                      String st = type == Telephony.Sms.MESSAGE_TYPE_FAILED ? "  ⚠ non inviato"
+                              : (type == Telephony.Sms.MESSAGE_TYPE_OUTBOX || type == Telephony.Sms.MESSAGE_TYPE_QUEUED) ? "  ⏳" : "";
+                      SpannableString ss = new SpannableString(s + "\n" + timeFmt.format(new Date(when)) + st);
+                      ss.setSpan(new RelativeSizeSpan(0.72f), s.length(), ss.length(), 0);
+                      ss.setSpan(new ForegroundColorSpan(incoming ? 0xFF8A91A0 : 0xBBFFFFFF), s.length(), ss.length(), 0);
+                      t.setText(ss);
+                      animateIn(en, col, i, incoming ? -dp(26) : dp(26), dp(10), 0L);
+                      return col;
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/CallService.java <<'EOF'
+          package com.example.dialer;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.ContactsContract.PhoneLookup;
+          import android.telecom.Call;
+          import android.telecom.CallAudioState;
+          import android.telecom.InCallService;
+          import android.telecom.VideoProfile;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Map;
+
+          public class CallService extends InCallService {
+              static final int NOTIF_ID = 4242;
+              static CallService inst;
+              static final List<Call> calls = new ArrayList<>();
+              static Runnable listener;
+              static final Map<String, String> names = new HashMap<>();
+              static final Handler main = new Handler(Looper.getMainLooper());
+
+              final Call.Callback cb = new Call.Callback() {
+                  @Override public void onStateChanged(Call c, int s) { changed(); }
+                  @Override public void onDetailsChanged(Call c, Call.Details d) { changed(); }
+              };
+
+              @Override public void onCreate() { super.onCreate(); inst = this; }
+              @Override public void onDestroy() { if (inst == this) inst = null; calls.clear(); super.onDestroy(); }
+
+              @Override
+              public void onCallAdded(Call call) {
+                  super.onCallAdded(call);
+                  inst = this;
+                  calls.add(call);
+                  call.registerCallback(cb);
+                  if (call.getState() != Call.STATE_RINGING) openUi();
+                  changed();
+              }
+
+              @Override
+              public void onCallRemoved(Call call) {
+                  super.onCallRemoved(call);
+                  call.unregisterCallback(cb);
+                  calls.remove(call);
+                  changed();
+              }
+
+              @Override
+              public void onCallAudioStateChanged(CallAudioState s) { changed(); }
+
+              void openUi() {
+                  try {
+                      startActivity(new Intent(this, InCallActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                  } catch (Exception e) { }
+              }
+
+              void changed() {
+                  updateNotification();
+                  main.post(() -> { if (listener != null) listener.run(); });
+              }
+
+              // ---------- helper statici ----------
+              static int rank(Call c) {
+                  switch (c.getState()) {
+                      case Call.STATE_RINGING: return 0;
+                      case Call.STATE_ACTIVE: case Call.STATE_DIALING: case Call.STATE_CONNECTING: return 1;
+                      case Call.STATE_HOLDING: return 2;
+                      default: return 3;
+                  }
+              }
+              static Call primary() {
+                  Call best = null;
+                  for (Call c : calls) if (best == null || rank(c) < rank(best)) best = c;
+                  return best;
+              }
+              static Call ringing() {
+                  for (Call c : calls) if (c.getState() == Call.STATE_RINGING) return c;
+                  return null;
+              }
+              static void answer() { Call c = ringing(); if (c != null) c.answer(VideoProfile.STATE_AUDIO_ONLY); }
+              static void decline() { Call c = ringing(); if (c != null) c.reject(false, null); }
+              static void hangup() { Call c = primary(); if (c != null) c.disconnect(); }
+
+              static String number(Call c) {
+                  try {
+                      Uri h = c.getDetails().getHandle();
+                      if (h == null) return "";
+                      String s = h.getSchemeSpecificPart();
+                      return s == null ? "" : s;
+                  } catch (Exception e) { return ""; }
+              }
+
+              static String nameFor(Context ctx, String num) {
+                  if (num == null || num.isEmpty()) return null;
+                  String cached = names.get(num);
+                  if (cached != null) return cached.isEmpty() ? null : cached;
+                  String r = "";
+                  try (Cursor q = ctx.getContentResolver().query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(num)),
+                          new String[]{PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+                      if (q != null && q.moveToFirst() && q.getString(0) != null) r = q.getString(0);
+                  } catch (Exception e) { }
+                  names.put(num, r);
+                  return r.isEmpty() ? null : r;
+              }
+
+              // ---------- notifica ----------
+              void updateNotification() {
+                  try {
+                      NotificationManager nm = getSystemService(NotificationManager.class);
+                      Call c = primary();
+                      if (c == null || c.getState() == Call.STATE_DISCONNECTED || c.getState() == Call.STATE_DISCONNECTING) { nm.cancel(NOTIF_ID); return; }
+                      NotificationChannel ch = new NotificationChannel("calls", "Chiamate", NotificationManager.IMPORTANCE_HIGH);
+                      ch.setSound(null, null); ch.enableVibration(false);
+                      nm.createNotificationChannel(ch);
+                      String num = number(c);
+                      String nm0 = nameFor(this, num);
+                      String who = nm0 != null ? nm0 : (num.isEmpty() ? "Numero privato" : num);
+                      int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
+                      Intent openI = new Intent(this, InCallActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                      PendingIntent open = PendingIntent.getActivity(this, 1, openI, flags);
+                      Notification.Builder b = new Notification.Builder(this, "calls")
+                              .setSmallIcon(R.drawable.ic_call).setColor(0xFF2F6BFF)
+                              .setContentTitle(who).setCategory(Notification.CATEGORY_CALL)
+                              .setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open);
+                      if (c.getState() == Call.STATE_RINGING) {
+                          Intent ansI = new Intent(this, InCallActivity.class).putExtra("answer", true)
+                                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                          PendingIntent ans = PendingIntent.getActivity(this, 2, ansI, flags);
+                          PendingIntent dec = PendingIntent.getBroadcast(this, 3,
+                                  new Intent(this, CallActionReceiver.class).setAction("decline"), flags);
+                          b.setContentText("Chiamata in arrivo").setFullScreenIntent(open, true)
+                                  .addAction(new Notification.Action.Builder(R.drawable.ic_call_end, "Rifiuta", dec).build())
+                                  .addAction(new Notification.Action.Builder(R.drawable.ic_call, "Rispondi", ans).build());
+                      } else {
+                          PendingIntent end = PendingIntent.getBroadcast(this, 4,
+                                  new Intent(this, CallActionReceiver.class).setAction("hangup"), flags);
+                          b.setContentText("Chiamata in corso")
+                                  .addAction(new Notification.Action.Builder(R.drawable.ic_call_end, "Termina", end).build());
+                          long ct = c.getDetails().getConnectTimeMillis();
+                          if (ct > 0) b.setWhen(ct).setUsesChronometer(true);
+                      }
+                      nm.notify(NOTIF_ID, b.build());
+                  } catch (Exception e) { }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/InCallActivity.java <<'EOF'
+          package com.example.dialer;
+
+          import android.app.Activity;
+          import android.app.Dialog;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.telecom.Call;
+          import android.telecom.CallAudioState;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.WindowManager;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.OvershootInterpolator;
+          import android.widget.FrameLayout;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import java.util.Locale;
+
+          public class InCallActivity extends Activity {
+              static final int BG1 = 0xFF0B1020, BG2 = 0xFF251C5C, RED = 0xFFEF4444, GREEN = 0xFF22C55E;
+              static final int[] AV = {0xFF5C6BC0, 0xFF26A69A, 0xFFEF6C00, 0xFFAB47BC, 0xFF42A5F5, 0xFFEC407A, 0xFF66BB6A, 0xFF8D6E63};
+
+              final Handler h = new Handler(Looper.getMainLooper());
+              TextView avatar, nameV, numV, statusV;
+              View ring1, ring2;
+              LinearLayout controls, incomingRow;
+              FrameLayout bottom;
+              ImageView endB, answerB, muteB, spkB, holdB, kpB;
+              boolean pulsing, bouncing, ringingNow, ending;
+              PowerManager.WakeLock prox;
+              final Runnable tick = this::refresh;
+              final Runnable finisher = () -> { if (ending) finish(); };
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
+
+              GradientDrawable oval(int color) {
+                  GradientDrawable g = new GradientDrawable(); g.setShape(GradientDrawable.OVAL); g.setColor(color); return g;
+              }
+
+              void press(View v) {
+                  v.setOnTouchListener((x, ev) -> {
+                      int a = ev.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) x.animate().scaleX(0.9f).scaleY(0.9f).setStartDelay(0).setDuration(80).start();
+                      else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL)
+                          x.animate().scaleX(1f).scaleY(1f).setStartDelay(0).setDuration(220).setInterpolator(new OvershootInterpolator(3f)).start();
+                      return false;
+                  });
+              }
+
+              ImageView circleIcon(int res, int bg, int padDp) {
+                  ImageView i = new ImageView(this);
+                  i.setImageResource(res); i.setColorFilter(Color.WHITE); i.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                  i.setPadding(dp(padDp), dp(padDp), dp(padDp), dp(padDp));
+                  i.setBackground(oval(bg)); press(i); return i;
+              }
+
+              TextView label(String s) {
+                  TextView t = new TextView(this); t.setText(s); t.setTextColor(0xCCFFFFFF); t.setTextSize(12); t.setGravity(Gravity.CENTER);
+                  t.setPadding(0, dp(6), 0, 0); return t;
+              }
+
+              ImageView control(LinearLayout parent, int res, String text, View.OnClickListener l) {
+                  LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_HORIZONTAL);
+                  ImageView b = circleIcon(res, 0x26FFFFFF, 18); b.setOnClickListener(l);
+                  box.addView(b, new LinearLayout.LayoutParams(dp(62), dp(62)));
+                  box.addView(label(text), new LinearLayout.LayoutParams(-2, -2));
+                  parent.addView(box, new LinearLayout.LayoutParams(0, -2, 1));
+                  return b;
+              }
+
+              void setToggle(ImageView b, boolean on) {
+                  b.setBackground(oval(on ? Color.WHITE : 0x26FFFFFF));
+                  b.setColorFilter(on ? 0xFF111827 : Color.WHITE);
+              }
+
+              View ring() {
+                  View v = new View(this);
+                  GradientDrawable g = oval(0x22FFFFFF); g.setStroke(dp(2), 0x55FFFFFF);
+                  v.setBackground(g); v.setAlpha(0f); return v;
+              }
+
+              @Override
+              protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true); }
+                  else getWindow().addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+                  getWindow().setStatusBarColor(BG1);
+                  getWindow().setNavigationBarColor(BG2);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL); root.setGravity(Gravity.CENTER_HORIZONTAL);
+                  root.setFitsSystemWindows(true);
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG1, BG2}));
+
+                  root.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 0.6f));
+                  FrameLayout av = new FrameLayout(this);
+                  ring1 = ring(); ring2 = ring();
+                  av.addView(ring1, new FrameLayout.LayoutParams(dp(120), dp(120), Gravity.CENTER));
+                  av.addView(ring2, new FrameLayout.LayoutParams(dp(120), dp(120), Gravity.CENTER));
+                  avatar = new TextView(this);
+                  avatar.setGravity(Gravity.CENTER); avatar.setTextColor(Color.WHITE); avatar.setTextSize(44); avatar.setTypeface(null, Typeface.BOLD);
+                  av.addView(avatar, new FrameLayout.LayoutParams(dp(120), dp(120), Gravity.CENTER));
+                  root.addView(av, new LinearLayout.LayoutParams(dp(260), dp(260)));
+
+                  nameV = new TextView(this); nameV.setTextColor(Color.WHITE); nameV.setTextSize(30);
+                  nameV.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL)); nameV.setGravity(Gravity.CENTER);
+                  nameV.setSingleLine(); nameV.setEllipsize(TextUtils.TruncateAt.END); nameV.setPadding(dp(24), 0, dp(24), 0);
+                  numV = new TextView(this); numV.setTextColor(0xAAFFFFFF); numV.setTextSize(16); numV.setGravity(Gravity.CENTER);
+                  statusV = new TextView(this); statusV.setTextColor(0xCCFFFFFF); statusV.setTextSize(17); statusV.setGravity(Gravity.CENTER);
+                  statusV.setPadding(0, dp(10), 0, 0);
+                  root.addView(nameV, new LinearLayout.LayoutParams(-1, -2));
+                  root.addView(numV, new LinearLayout.LayoutParams(-1, -2));
+                  root.addView(statusV, new LinearLayout.LayoutParams(-1, -2));
+                  root.addView(new View(this), new LinearLayout.LayoutParams(-1, 0, 1));
+
+                  controls = new LinearLayout(this); controls.setOrientation(LinearLayout.HORIZONTAL); controls.setPadding(dp(16), 0, dp(16), dp(28));
+                  muteB = control(controls, R.drawable.ic_mic_off, "Muto", v -> {
+                      CallService s0 = CallService.inst; if (s0 == null) return;
+                      s0.setMuted(!s0.getCallAudioState().isMuted());
+                  });
+                  spkB = control(controls, R.drawable.ic_volume_up, "Vivavoce", v -> {
+                      CallService s0 = CallService.inst; if (s0 == null) return;
+                      boolean on = s0.getCallAudioState().getRoute() == CallAudioState.ROUTE_SPEAKER;
+                      s0.setAudioRoute(on ? CallAudioState.ROUTE_WIRED_OR_EARPIECE : CallAudioState.ROUTE_SPEAKER);
+                  });
+                  kpB = control(controls, R.drawable.ic_dialpad, "Tastierino", v -> showKeypad());
+                  holdB = control(controls, R.drawable.ic_pause, "Attesa", v -> {
+                      Call c = CallService.primary(); if (c == null) return;
+                      if (c.getState() == Call.STATE_HOLDING) c.unhold(); else c.hold();
+                  });
+                  root.addView(controls, new LinearLayout.LayoutParams(-1, -2));
+
+                  bottom = new FrameLayout(this); bottom.setPadding(0, 0, 0, dp(32));
+                  endB = circleIcon(R.drawable.ic_call_end, RED, 22);
+                  endB.setOnClickListener(v -> CallService.hangup());
+                  bottom.addView(endB, new FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER_HORIZONTAL));
+
+                  incomingRow = new LinearLayout(this); incomingRow.setOrientation(LinearLayout.HORIZONTAL);
+                  LinearLayout declBox = new LinearLayout(this); declBox.setOrientation(LinearLayout.VERTICAL); declBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                  ImageView declB = circleIcon(R.drawable.ic_call_end, RED, 22); declB.setOnClickListener(v -> CallService.decline());
+                  declBox.addView(declB, new LinearLayout.LayoutParams(dp(74), dp(74))); declBox.addView(label("Rifiuta"), new LinearLayout.LayoutParams(-2, -2));
+                  LinearLayout ansBox = new LinearLayout(this); ansBox.setOrientation(LinearLayout.VERTICAL); ansBox.setGravity(Gravity.CENTER_HORIZONTAL);
+                  answerB = circleIcon(R.drawable.ic_call, GREEN, 22); answerB.setOnClickListener(v -> CallService.answer());
+                  ansBox.addView(answerB, new LinearLayout.LayoutParams(dp(74), dp(74))); ansBox.addView(label("Rispondi"), new LinearLayout.LayoutParams(-2, -2));
+                  incomingRow.addView(declBox, new LinearLayout.LayoutParams(0, -2, 1));
+                  incomingRow.addView(ansBox, new LinearLayout.LayoutParams(0, -2, 1));
+                  incomingRow.setVisibility(View.GONE);
+                  bottom.addView(incomingRow, new FrameLayout.LayoutParams(-1, -2));
+                  root.addView(bottom, new LinearLayout.LayoutParams(-1, -2));
+
+                  setContentView(root);
+                  root.setAlpha(0f);
+                  root.animate().alpha(1f).setDuration(350).start();
+                  avatar.setScaleX(0.6f); avatar.setScaleY(0.6f);
+                  avatar.animate().scaleX(1f).scaleY(1f).setDuration(520).setInterpolator(new OvershootInterpolator(2.5f)).start();
+                  handleIntent(getIntent());
+              }
+
+              void handleIntent(Intent i) {
+                  if (i != null && i.getBooleanExtra("answer", false)) { i.removeExtra("answer"); CallService.answer(); }
+              }
+
+              @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); setIntent(i); handleIntent(i); }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (CallService.primary() == null) { finish(); return; }
+                  CallService.listener = this::refresh;
+                  refresh();
+              }
+
+              @Override protected void onPause() { super.onPause(); CallService.listener = null; }
+
+              @Override
+              protected void onDestroy() {
+                  h.removeCallbacksAndMessages(null);
+                  updateProx(false);
+                  super.onDestroy();
+              }
+
+              // ---------- logica ----------
+              void refresh() {
+                  Call c = CallService.primary();
+                  if (c == null) {
+                      if (!ending) {
+                          ending = true; ringingNow = false;
+                          statusV.setText("Chiamata terminata");
+                          stopPulse(); updateProx(false);
+                          h.removeCallbacks(tick);
+                          h.postDelayed(finisher, 900);
+                      }
+                      return;
+                  }
+                  if (ending) { ending = false; h.removeCallbacks(finisher); }
+                  String num = CallService.number(c);
+                  String nm = CallService.nameFor(this, num);
+                  String title = nm != null ? nm : (num.isEmpty() ? "Numero privato" : num);
+                  nameV.setText(title);
+                  numV.setText(nm != null ? num : "");
+                  styleAvatar(title);
+
+                  int st = c.getState();
+                  ringingNow = st == Call.STATE_RINGING;
+                  boolean active = st == Call.STATE_ACTIVE, holding = st == Call.STATE_HOLDING;
+                  boolean dialing = st == Call.STATE_DIALING || st == Call.STATE_CONNECTING;
+                  String status;
+                  if (ringingNow) status = "Chiamata in arrivo";
+                  else if (dialing) status = "Chiamata in corso…";
+                  else if (holding) status = "In attesa";
+                  else if (active) {
+                      long ct = c.getDetails().getConnectTimeMillis();
+                      status = ct > 0 ? fmtTime(System.currentTimeMillis() - ct) : "Connessa";
+                  } else status = "Chiamata terminata";
+                  statusV.setText(status);
+                  h.removeCallbacks(tick);
+                  if (active) h.postDelayed(tick, 500);
+
+                  showOnly(controls, !ringingNow);
+                  showOnly(endB, !ringingNow);
+                  showOnly(incomingRow, ringingNow);
+
+                  if (ringingNow || dialing) startPulse(); else stopPulse();
+                  if (ringingNow && !bouncing) { bouncing = true; bounce.run(); }
+
+                  boolean muted = false, speaker = false;
+                  try {
+                      CallAudioState as = CallService.inst != null ? CallService.inst.getCallAudioState() : null;
+                      if (as != null) { muted = as.isMuted(); speaker = as.getRoute() == CallAudioState.ROUTE_SPEAKER; }
+                  } catch (Exception e) { }
+                  setToggle(muteB, muted); setToggle(spkB, speaker); setToggle(holdB, holding);
+                  updateProx(active && !speaker);
+              }
+
+              void showOnly(View v, boolean show) {
+                  int want = show ? View.VISIBLE : View.GONE;
+                  if (v.getVisibility() == want) return;
+                  v.setVisibility(want);
+                  if (show) {
+                      v.setAlpha(0f); v.setTranslationY(dp(30));
+                      v.animate().alpha(1f).translationY(0f).setStartDelay(0).setDuration(350).setInterpolator(new DecelerateInterpolator()).start();
+                  }
+              }
+
+              final Runnable bounce = new Runnable() {
+                  @Override public void run() {
+                      if (!ringingNow) { bouncing = false; answerB.setTranslationY(0f); return; }
+                      answerB.animate().translationY(-dp(10)).setStartDelay(0).setDuration(450).setInterpolator(new DecelerateInterpolator()).withEndAction(() ->
+                              answerB.animate().translationY(0f).setDuration(450).setInterpolator(new OvershootInterpolator()).withEndAction(this).start()).start();
+                  }
+              };
+
+              void startPulse() { if (pulsing) return; pulsing = true; pulse(ring1, 0); pulse(ring2, 800); }
+              void stopPulse() {
+                  pulsing = false;
+                  ring1.animate().cancel(); ring2.animate().cancel(); ring1.setAlpha(0f); ring2.setAlpha(0f);
+              }
+              void pulse(View v, long delay) {
+                  v.setScaleX(0.9f); v.setScaleY(0.9f); v.setAlpha(0.6f);
+                  v.animate().scaleX(1.8f).scaleY(1.8f).alpha(0f).setStartDelay(delay).setDuration(1600).setInterpolator(new DecelerateInterpolator())
+                          .withEndAction(() -> { if (pulsing) pulse(v, 0); }).start();
+              }
+
+              void styleAvatar(String name) {
+                  String s = name == null ? "" : name.trim();
+                  String ini = "#";
+                  if (!s.isEmpty()) { int cp = s.codePointAt(0); if (Character.isLetter(cp)) ini = new String(Character.toChars(cp)).toUpperCase(Locale.ROOT); }
+                  avatar.setText(ini);
+                  avatar.setBackground(oval(AV[Math.abs(s.hashCode() % AV.length)]));
+              }
+
+              String fmtTime(long ms) {
+                  long s = Math.max(ms, 0) / 1000, hh = s / 3600, mm = (s % 3600) / 60, ss = s % 60;
+                  return hh > 0 ? String.format(Locale.ROOT, "%d:%02d:%02d", hh, mm, ss) : String.format(Locale.ROOT, "%02d:%02d", mm, ss);
+              }
+
+              void updateProx(boolean on) {
+                  try {
+                      if (on) {
+                          if (prox == null) {
+                              PowerManager pm = getSystemService(PowerManager.class);
+                              if (pm != null && pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK))
+                                  prox = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "dialer:prox");
+                          }
+                          if (prox != null && !prox.isHeld()) prox.acquire(60 * 60 * 1000L);
+                      } else if (prox != null && prox.isHeld()) prox.release();
+                  } catch (Exception e) { }
+              }
+
+              void showKeypad() {
+                  final Call cl = CallService.primary();
+                  if (cl == null) return;
+                  Dialog d = new Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
+                  LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL); box.setGravity(Gravity.CENTER_HORIZONTAL);
+                  box.setPadding(dp(16), dp(20), dp(16), dp(20));
+                  GradientDrawable bg = new GradientDrawable(); bg.setColor(0xFF1B1F3A); bg.setCornerRadius(dp(28)); box.setBackground(bg);
+                  TextView typed = new TextView(this); typed.setTextColor(Color.WHITE); typed.setTextSize(28); typed.setGravity(Gravity.CENTER);
+                  typed.setSingleLine(); typed.setEllipsize(TextUtils.TruncateAt.START);
+                  box.addView(typed, new LinearLayout.LayoutParams(dp(240), dp(44)));
+                  String keys = "123456789*0#";
+                  for (int r = 0; r < 4; r++) {
+                      LinearLayout row = new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+                      for (int c = 0; c < 3; c++) {
+                          final char ch = keys.charAt(r * 3 + c);
+                          TextView k = new TextView(this); k.setText(String.valueOf(ch)); k.setTextColor(Color.WHITE); k.setTextSize(26);
+                          k.setGravity(Gravity.CENTER); k.setBackground(oval(0x26FFFFFF));
+                          k.setOnTouchListener((v, ev) -> {
+                              int a = ev.getActionMasked();
+                              if (a == MotionEvent.ACTION_DOWN) {
+                                  try { cl.playDtmfTone(ch); } catch (Exception e) { }
+                                  typed.append(String.valueOf(ch));
+                                  v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(80).start();
+                              } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                                  try { cl.stopDtmfTone(); } catch (Exception e) { }
+                                  v.animate().scaleX(1f).scaleY(1f).setDuration(200).setInterpolator(new OvershootInterpolator(3f)).start();
+                              }
+                              return true;
+                          });
+                          LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(64), dp(64)); lp.setMargins(dp(8), dp(6), dp(8), dp(6));
+                          row.addView(k, lp);
+                      }
+                      box.addView(row);
+                  }
+                  d.setContentView(box);
+                  if (d.getWindow() != null) d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                  d.show();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/CallActionReceiver.java <<'EOF'
+          package com.example.dialer;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class CallActionReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  if ("decline".equals(i.getAction())) CallService.decline();
+                  else CallService.hangup();
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/SmsReceiver.java <<'EOF'
+          package com.example.dialer;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.ContentValues;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.provider.ContactsContract.PhoneLookup;
+          import android.provider.Telephony;
+          import android.telephony.SmsMessage;
+
+          public class SmsReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  SmsMessage[] msgs = Telephony.Sms.Intents.getMessagesFromIntent(i);
+                  if (msgs == null || msgs.length == 0) return;
+                  StringBuilder sb = new StringBuilder();
+                  for (SmsMessage m : msgs) if (m != null && m.getMessageBody() != null) sb.append(m.getMessageBody());
+                  String from = msgs[0].getOriginatingAddress();
+                  if (from == null) from = "?";
+                  String body = sb.toString();
+                  int sub = i.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", i.getIntExtra("subscription", -1));
+                  try {
+                      ContentValues v = new ContentValues();
+                      v.put(Telephony.Sms.ADDRESS, from); v.put(Telephony.Sms.BODY, body);
+                      v.put(Telephony.Sms.DATE, System.currentTimeMillis());
+                      v.put(Telephony.Sms.DATE_SENT, msgs[0].getTimestampMillis());
+                      v.put(Telephony.Sms.READ, 0); v.put(Telephony.Sms.SEEN, 0);
+                      if (sub >= 0) v.put(Telephony.Sms.SUBSCRIPTION_ID, sub);
+                      c.getContentResolver().insert(Telephony.Sms.Inbox.CONTENT_URI, v);
+                  } catch (Exception e) { }
+                  String title = from;
+                  try (Cursor q = c.getContentResolver().query(Uri.withAppendedPath(PhoneLookup.CONTENT_FILTER_URI, Uri.encode(from)),
+                          new String[]{PhoneLookup.DISPLAY_NAME}, null, null, null)) {
+                      if (q != null && q.moveToFirst()) title = q.getString(0);
+                  } catch (Exception e) { }
+                  try {
+                      NotificationManager nm = c.getSystemService(NotificationManager.class);
+                      nm.createNotificationChannel(new NotificationChannel("sms", "Messaggi", NotificationManager.IMPORTANCE_HIGH));
+                      Intent open = new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", from, null)).setClass(c, MainActivity.class);
+                      PendingIntent pi = PendingIntent.getActivity(c, from.hashCode(), open,
+                              PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                      Notification n = new Notification.Builder(c, "sms")
+                              .setSmallIcon(R.drawable.ic_chat).setColor(0xFF2F6BFF)
+                              .setContentTitle(title).setContentText(body)
+                              .setStyle(new Notification.BigTextStyle().bigText(body))
+                              .setAutoCancel(true).setContentIntent(pi).build();
+                      nm.notify(from.hashCode(), n);
+                  } catch (Exception e) { }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/MmsReceiver.java <<'EOF'
+          package com.example.dialer;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          public class MmsReceiver extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) { /* MMS non gestiti */ }
+          }
+          EOF
+
+          cat > app/src/main/java/com/example/dialer/HeadlessSmsSendService.java <<'EOF'
+          package com.example.dialer;
+
+          import android.app.Service;
+          import android.content.ContentValues;
+          import android.content.Intent;
+          import android.os.IBinder;
+          import android.provider.Telephony;
+          import android.telephony.SmsManager;
+
+          public class HeadlessSmsSendService extends Service {
+              @Override public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent i, int flags, int id) {
+                  try {
+                      if (i != null && i.getData() != null) {
+                          String to = i.getData().getSchemeSpecificPart();
+                          String text = i.getStringExtra(Intent.EXTRA_TEXT);
+                          if (to != null && text != null) {
+                              SmsManager sm = SmsManager.getDefault();
+                              sm.sendMultipartTextMessage(to, null, sm.divideMessage(text), null, null);
+                              ContentValues v = new ContentValues();
+                              v.put(Telephony.Sms.ADDRESS, to); v.put(Telephony.Sms.BODY, text);
+                              v.put(Telephony.Sms.DATE, System.currentTimeMillis()); v.put(Telephony.Sms.READ, 1);
+                              getContentResolver().insert(Telephony.Sms.Sent.CONTENT_URI, v);
+                          }
+                      }
+                  } catch (Exception e) { }
+                  stopSelf(id);
+                  return START_NOT_STICKY;
+              }
+          }
+          EOF
+
+      - name: Compila APK
+        run: |
+          for i in 1 2 3; do
+            gradle assembleDebug --no-daemon --stacktrace && exit 0
+            echo "Tentativo $i fallito, riprovo tra 15s..."
+            sleep 15
+          done
+          exit 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Dialer-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
